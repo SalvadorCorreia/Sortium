@@ -8,7 +8,10 @@
 	"main": "./frontend/index.tsx",
 	"scripts": {
 		"dev": "millennium-ttc --build dev",
-		"build": "millennium-ttc --build prod"
+		"build": "millennium-ttc --build prod",
+		"test:backend": "luac -p backend/*.lua backend/streams/*.lua && lua tests/backend.lua",
+		"test:frontend": "node --test tests/frontend.test.mjs",
+		"test": "pnpm run test:backend && pnpm run test:frontend"
 	},
 	"devDependencies": {
 		"@steambrew/client": "^5.8.5",
