@@ -3,11 +3,12 @@
 This document defines the architecture, invariants, and workflow for **Sortium**, a Steam Millennium plugin that adds external completion/achievement sorting metrics directly into Steam's native library collections.
 
 ## 1. Repository Map & Reference Docs
-Before designing or editing code, read the relevant reference documentation:
+The `docs/` directory is the authoritative specification for Sortium. **Always read and follow the relevant `docs/` files before designing or editing code:**
 - [`docs/millennium-imports.md`](docs/millennium-imports.md) — **Read first before building UI or hooks.** Complete index of `@steambrew/client` and `millennium` Lua APIs so you never reinvent framework primitives.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Two-tier cache, chunk hashing (`AppID % 100`), LIFO/FIFO queue worker, and rate-limit recovery pipeline.
 - [`docs/ARCHITECTURE_NATIVE.md`](docs/ARCHITECTURE_NATIVE.md) — Empirically verified Steam Webpack/React/MobX hooking architecture (`SortingDropDown`, collection `childSections`, Library Home showcase `childElements`, capsule badges).
-- [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) — Concise 1–3 sentence docstrings (consumes, returns, side effect) and "why, not what" inline comments.
+- [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) — Concise 1–3 sentence docstrings, "why, not what" comments, coding anti-patterns, and Millennium Store review compliance. **Follow every rule here strictly.**
+- [`docs/TESTING.md`](docs/TESTING.md) — Zero-dependency backend (`lua`) and frontend (`node:test`) regression suites and test-first workflow.
 - [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) — Conventional Commits (`feat|fix|docs|refactor|test|ci|chore` with scope `frontend|backend|infra`).
 - [`dev/frontend_helper.md`](dev/frontend_helper.md) — Console scanners (`FindSteamHash`, `FindSteamClass`, `OptimizeModuleQueries`, `FindSteamMethods`) for inspecting Steam Webpack modules.
 
@@ -30,12 +31,18 @@ Work *with* Steam Millennium and Steam's native React tree, never against them:
   - MobX `@observer` lazily defines a non-configurable `this.render` on first render; intercept that initial `Object.defineProperty` when patching `@observer` class prototypes.
   - React 18 double-buffers Fibers (`current` vs `alternate`); inspect both when walking `_reactInternals` during render.
 
-## 4. Separation of Concerns & Code Hygiene
+## 4. Separation of Concerns, Code Hygiene & Anti-Patterns
+Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly — avoid classic defensive/agentic bloat:
 - **Controllers vs. Dumb UI:** Keep prototype/Fiber interception in `frontend/utils/injectors.tsx` and pure data/formatting logic in `frontend/utils/sorting.ts`. Components in `frontend/ui/` (`SortiumDirectionToggle`, `SortiumStreamStatus`) must remain purely presentational and accept resolved props (including cached CSS classes).
-- **Clean, Declarative Code:** Prefer lookup tables and maps over deep `if/else` or nested ternary chains. Generalize existing functions (`sortApps`, `formatMetricValue`) in place rather than duplicating helpers, and remove dead code/imports immediately.
+- **Keep Infrastructure Stream-Agnostic:** `cache.lua`, `queue.ts`, `settings.ts`, and `injectors.tsx` must **never** hardcode stream-specific fields (`story`, `all_styles`, etc.). Keep stream logic in `backend/streams/<id>.lua` or declarative maps in `frontend/utils/sorting.ts`.
+- **One Root Mechanism (No Defense-in-Depth Stacking):** Never stack two competing flags or workarounds for the same invariant. Fix the single root cause and cover it with a test.
+- **Trust Documented Invariants & Types:** Do not add speculative `Object.isExtensible`, redundant `Number.isFinite` on typed numbers, silent `try {} catch {}` around optional-chained reads, or speculative `export`s with no external consumer.
+- **Clean, Declarative Code:** Prefer lookup tables, early returns, and named intermediate variables over deep `if/else` or nested ternary chains. Generalize existing functions (`sortApps`, `formatMetricValue`) in place rather than duplicating helpers, and remove dead code/imports immediately.
+- **Lifecycle & Store Compliance:** Clean up every timer, interval, patch, and subscription on unmount/dismount, and keep `settings.json`, `plugin.json`, and `callable` IPC schemas backwards-compatible.
 
 ## 5. Verification & Git Workflow
+- **Automated Behavioral Tests:** Run `pnpm test` (`tests/backend.lua` + `tests/frontend.test.mjs`) before declaring any change done. Add/update regression tests for every bug fix or new feature ([`docs/TESTING.md`](docs/TESTING.md)).
 - **Build & Typecheck (Frontend):** Run `pnpm run build` (`millennium-ttc --build prod`) and ensure zero TypeScript/build errors.
-- **Syntax & Logic Check (Backend):** Run `luac -p backend/*.lua backend/streams/*.lua` to verify Lua syntax.
+- **Syntax Check (Backend):** Run `luac -p backend/*.lua backend/streams/*.lua` (included in `pnpm run test:backend`).
 - **Live Runtime Verification:** When Steam is running with DevTools enabled, inspect `SharedJSContext` via Chrome DevTools Protocol (`http://localhost:8080/json`).
-- **Branch Strategy:** Develop on `main` using Conventional Commits and merge into `prod` for releases. Keep `AGENTS.md` untracked unless instructed otherwise.
+- **Branch Strategy:** Develop on `main` using Conventional Commits and merge into `prod` for releases.
