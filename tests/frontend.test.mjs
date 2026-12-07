@@ -8,34 +8,24 @@ import { after, before, describe, test } from 'node:test';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const TMP_OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'sortium-fe-test-'));
+const NOW = Math.floor(Date.now() / 1000);
 
-// Shared mock RPC state mutated by individual test cases.
-let savedDiskSettings;
+let savedDiskSettings = {
+	enabledStreams: { steam: true, hltb: true, sh: true },
+	enabledMetrics: { steam_1: true, steam_5: true, hltb_main: true, sh_median: true },
+	sortDirection: '',
+	lastUsedMetric: '',
+	showcaseSortStates: {},
+	softCacheDays: 30,
+	hardCacheDays: 120,
+	enableLogging: false,
+};
 let failNextSave = false;
-let fetchedAppIds = [];
-let appendedBatches = [];
-let cachedDiskData = {};
-
-function resetMockBackend() {
-	savedDiskSettings = {
-		enabledStreams: { steam: true, hltb: true, sh: true },
-		enabledMetrics: { steam_1: true, steam_5: true, hltb_main: true, sh_median: true },
-		sortDirection: '',
-		lastUsedMetric: '',
-		showcaseSortStates: {},
-		softCacheDays: 30,
-		hardCacheDays: 120,
-		enableLogging: false,
-	};
-	failNextSave = false;
-	fetchedAppIds = [];
-	appendedBatches = [];
-	const now = Math.floor(Date.now() / 1000);
-	cachedDiskData = {
-		'440': { data: { story: 120 }, fetchedAt: now, error: false },
-		'620': { data: { story: 600 }, fetchedAt: now, error: false },
-	};
-}
+const fetchedAppIds = [];
+const cachedDiskData = {
+	'440': { data: { story: 120 }, fetchedAt: NOW, error: false },
+	'620': { data: { story: 600 }, fetchedAt: NOW, error: false },
+};
 
 const rpcHandlers = {
 	GetAvailableStreams: async () =>
@@ -81,13 +71,9 @@ const rpcHandlers = {
 		}
 		return JSON.stringify({ success: true, data });
 	},
-	AppendToCache: async ({ args_json }) => {
-		appendedBatches.push(JSON.parse(args_json));
-		return JSON.stringify({ success: true });
-	},
+	AppendToCache: async () => JSON.stringify({ success: true }),
 	FetchStreamData: async ({ args_json }) => {
-		const { app_id } = JSON.parse(args_json);
-		fetchedAppIds.push(app_id);
+		fetchedAppIds.push(JSON.parse(args_json).app_id);
 		return JSON.stringify({ success: true, result: { data: { story: 300 }, error: false, status: 200 } });
 	},
 };
@@ -102,27 +88,25 @@ class MockSortingDropDown {
 	render() {
 		// Mirror Steam's MobX @observer lazily defining a non-configurable instance render on mount.
 		const self = this;
-		const reactiveRender = function () {
-			return {
-				type: 'div',
-				props: {
-					children: [
-						{ type: 'div', props: { children: 'SORT BY' } },
-						{
-							type: 'Dropdown',
-							props: {
-								rgOptions: [
-									{ label: 'Alphabetical', data: 1 },
-									{ label: 'Last Played', data: 5 },
-								],
-								selectedOption: self.props.initialValue,
-								onChange: (opt) => self.OnChange(opt),
-							},
+		const reactiveRender = () => ({
+			type: 'div',
+			props: {
+				children: [
+					{ type: 'div', props: { children: 'SORT BY' } },
+					{
+						type: 'Dropdown',
+						props: {
+							rgOptions: [
+								{ label: 'Alphabetical', data: 1 },
+								{ label: 'Last Played', data: 5 },
+							],
+							selectedOption: self.props.initialValue,
+							onChange: (opt) => self.OnChange(opt),
 						},
-					],
-				},
-			};
-		};
+					},
+				],
+			},
+		});
 		Object.defineProperty(this, 'render', { value: reactiveRender, configurable: false, writable: false });
 		return reactiveRender();
 	}
@@ -140,14 +124,33 @@ function makePatch(obj, prop, fn, mode) {
 	const orig = obj[prop];
 	obj[prop] = function (...args) {
 		if (mode === 'replace') return fn.call(this, args);
-		const res = orig.apply(this, args);
-		return fn.call(this, args, res);
+		return fn.call(this, args, orig.apply(this, args));
 	};
 	return {
 		original: orig,
 		unpatch: () => {
 			obj[prop] = orig;
 		},
+	};
+}
+
+function makeShowcaseElements() {
+	return [
+		{ props: { children: { props: { children: { props: { app: { appid: 440, sort_as: 'aaa' }, bHidePortrait: false } } } } } },
+		{ props: { children: { props: { children: { props: { app: { appid: 620, sort_as: 'bbb' }, bHidePortrait: false } } } } } },
+	];
+}
+
+function getShowcaseAppId(el) {
+	return el.props.children.props.children.props.app.appid;
+}
+
+function makeShowcaseFiber(nShowcaseId, eSortBy, childElements, alternate = null) {
+	return {
+		pendingProps: { showcase: { nShowcaseId, eSortBy } },
+		memoizedProps: alternate?.memoizedProps ?? null,
+		sibling: { pendingProps: [{ props: { childElements } }] },
+		alternate,
 	};
 }
 
@@ -158,8 +161,6 @@ let sortingMod;
 let injectorsMod;
 
 before(async () => {
-	resetMockBackend();
-
 	const tscBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'tsc');
 	execFileSync(
 		tscBin,
@@ -186,20 +187,18 @@ before(async () => {
 		{ cwd: ROOT_DIR, stdio: 'pipe' },
 	);
 
-	Module._load = function (request, parent, isMain) {
+	Module._load = function (request) {
 		if (request === '@steambrew/client') {
 			return {
 				callable: (name) => (args) => rpcHandlers[name](args),
 				Focusable: () => null,
 				findModuleExport: (pred) => (pred(MockSortingDropDown) ? MockSortingDropDown : null),
-				findModule: (pred) => {
-					const mods = [
+				findModule: (pred) =>
+					[
 						{ CapsuleClass: MockCapsuleClass, TK: MockCapsuleMemo },
 						{ LibraryItemBoxSubscript: 'sub-cls', LibraryItemBox: 'box-cls' },
 						{ IconButton: 'icon-btn-cls' },
-					];
-					return mods.find(pred) || null;
-				},
+					].find(pred) || null,
 				replacePatch: (o, p, fn) => makePatch(o, p, fn, 'replace'),
 				afterPatch: (o, p, fn) => makePatch(o, p, fn, 'after'),
 			};
@@ -246,13 +245,6 @@ after(() => {
 	fs.rmSync(TMP_OUT, { recursive: true, force: true });
 });
 
-function makeShowcaseElements() {
-	return [
-		{ props: { children: { props: { children: { props: { app: { appid: 440, sort_as: 'aaa' }, bHidePortrait: false } } } } } },
-		{ props: { children: { props: { children: { props: { app: { appid: 620, sort_as: 'bbb' }, bHidePortrait: false } } } } } },
-	];
-}
-
 describe('sorting utilities', () => {
 	test('sorts desc/asc with missing values last and alphabetical tie-breaking', () => {
 		const data = { 440: { story: 120 }, 620: { story: 600 }, 730: { story: 120 } };
@@ -263,15 +255,12 @@ describe('sorting utilities', () => {
 			{ appid: 620, sort_as: 'gamma' },
 		];
 
-		const desc = sortingMod.sortApps(items, 'hltb_main', (id) => data[id] ?? null, 'desc');
 		assert.deepEqual(
-			desc.map((i) => i.appid),
+			sortingMod.sortApps(items, 'hltb_main', (id) => data[id] ?? null, 'desc').map((i) => i.appid),
 			[620, 440, 730, 999],
 		);
-
-		const asc = sortingMod.sortApps(items, 'hltb_main', (id) => data[id] ?? null, 'asc');
 		assert.deepEqual(
-			asc.map((i) => i.appid),
+			sortingMod.sortApps(items, 'hltb_main', (id) => data[id] ?? null, 'asc').map((i) => i.appid),
 			[440, 730, 620, 999],
 		);
 	});
@@ -291,9 +280,10 @@ describe('settings service', () => {
 		assert.equal(settingsMod.getSettings().sortDirection, '');
 
 		failNextSave = true;
-		const p1 = settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: 'hltb_main' });
-		const p2 = settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: 'sh_median' });
-		const [ok1, ok2] = await Promise.all([p1, p2]);
+		const [ok1, ok2] = await Promise.all([
+			settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: 'hltb_main' }),
+			settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: 'sh_median' }),
+		]);
 
 		assert.equal(ok1, false);
 		assert.equal(ok2, true);
@@ -330,28 +320,19 @@ describe('native Steam injectors', () => {
 		const dd = new MockSortingDropDown();
 		dd.props = { initialValue: 5, onSortChangeCallback: () => {} };
 		const els = makeShowcaseElements();
-		dd._reactInternals = {
-			return: {
-				pendingProps: { showcase: { nShowcaseId: 9, eSortBy: 5 } },
-				memoizedProps: null,
-				sibling: { pendingProps: [{ props: { childElements: els } }] },
-				alternate: null,
-			},
-		};
+		dd._reactInternals = { return: makeShowcaseFiber(9, 5, els) };
 
 		dd.render();
 		const vdom1 = dd.render();
-		assert.equal(els[0].props.children.props.children.props.app.appid, 440);
+		assert.equal(getShowcaseAppId(els[0]), 440);
 
-		// Toggle desc -> asc reverses order.
 		vdom1.props.children[2].props.onToggle();
 		const vdom2 = dd.render();
-		assert.equal(els[0].props.children.props.children.props.app.appid, 620);
+		assert.equal(getShowcaseAppId(els[0]), 620);
 
-		// Toggle asc -> desc restores original order.
 		vdom2.props.children[2].props.onToggle();
 		dd.render();
-		assert.equal(els[0].props.children.props.children.props.app.appid, 440);
+		assert.equal(getShowcaseAppId(els[0]), 440);
 	});
 
 	test('keeps W0 memo busted across React 18 double-buffered renders and updates live fiber on toggle', async () => {
@@ -363,41 +344,30 @@ describe('native Steam injectors', () => {
 		const dd = new MockSortingDropDown();
 		dd.props = { initialValue: 1, onSortChangeCallback: () => {} };
 
-		// Render 1 (mount)
 		const els1 = makeShowcaseElements();
-		const w0Current = {
-			pendingProps: { showcase: { nShowcaseId: 1, eSortBy: 1 } },
-			memoizedProps: null,
-			sibling: { pendingProps: [{ props: { childElements: els1 } }] },
-			alternate: null,
-		};
+		const w0Current = makeShowcaseFiber(1, 1, els1);
 		dd._reactInternals = { return: w0Current };
 		dd.render();
 		const vdom1 = dd.render();
-		assert.equal(els1[0].props.children.props.children.props.app.appid, 620);
+		assert.equal(getShowcaseAppId(els1[0]), 620);
 		assert.equal(els1[0].props.children.props.children.props._sortiumMetric, 'hltb_main');
 		assert.equal(w0Current.pendingProps._sortiumBustMemo, true);
 		w0Current.memoizedProps = w0Current.pendingProps;
 
-		// Render 2 (WIP alternate with fresh props lacking _sortiumBustMemo)
+		// Render 2: WIP alternate starts with fresh props lacking _sortiumBustMemo.
 		const els2 = makeShowcaseElements();
-		const w0Wip = {
-			pendingProps: { showcase: { nShowcaseId: 1, eSortBy: 1 } },
-			memoizedProps: w0Current.memoizedProps,
-			sibling: { pendingProps: [{ props: { childElements: els2 } }] },
-			alternate: w0Current,
-		};
+		const w0Wip = makeShowcaseFiber(1, 1, els2, w0Current);
 		w0Current.alternate = w0Wip;
 		dd.render();
-		assert.equal(els2[0].props.children.props.children.props.app.appid, 620);
+		assert.equal(getShowcaseAppId(els2[0]), 620);
 		assert.equal(w0Wip.pendingProps._sortiumBustMemo, true);
 		w0Wip.memoizedProps = w0Wip.pendingProps;
 
-		// Toggle Asc when w0Wip is live committed fiber and w0Current is stale alternate.
+		// Toggle Asc when w0Wip is the live committed fiber and w0Current is the stale alternate.
 		vdom1.props.children[2].props.onToggle();
 		dd._reactInternals = { return: w0Wip };
 		dd.render();
-		assert.equal(els2[0].props.children.props.children.props.app.appid, 440);
+		assert.equal(getShowcaseAppId(els2[0]), 440);
 	});
 
 	test('groups Collection View sections, injects custom capsule badges, and ignores Storage dropdown', async () => {
@@ -456,12 +426,10 @@ describe('native Steam injectors', () => {
 		});
 		assert.equal(nativeBadge.props.children.length, 2);
 
-		// Settings -> Storage dropdown has no grid/showcase sibling and must stay untouched.
 		const ddStorage = new MockSortingDropDown();
 		ddStorage.props = { initialValue: 1, onSortChangeCallback: () => {} };
 		ddStorage._reactInternals = { return: { sibling: null, alternate: null } };
 		ddStorage.render();
-		const storageVdom = ddStorage.render();
-		assert.equal(storageVdom.props.children.length, 2);
+		assert.equal(ddStorage.render().props.children.length, 2);
 	});
 });
