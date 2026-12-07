@@ -6,8 +6,35 @@ const getCacheBatch = callable<[{ args_json: string }], string>('GetCacheBatch')
 const appendToCache = callable<[{ args_json: string }], string>('AppendToCache');
 const fetchStreamData = callable<[{ args_json: string }], string>('FetchStreamData');
 
-declare global {
-	var appStore: any;
+const SHORTCUT_APP_TYPE = 0x40000000; // Steam k_EAppType_Shortcut (1073741824)
+const SHORTCUT_APP_ID_MIN = 0x80000000; // Non-Steam shortcuts use crc32 | 0x80000000
+
+function isNonSteamApp(appId: number): boolean {
+	if (appId <= 0 || appId >= SHORTCUT_APP_ID_MIN) return true;
+	const overview =
+		typeof appStore !== 'undefined'
+			? (appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId))
+			: null;
+	return typeof overview?.app_type === 'number' && (overview.app_type & SHORTCUT_APP_TYPE) !== 0;
+}
+
+function hasValidMetricData(data: any): boolean {
+	if (!data || typeof data !== 'object') return false;
+	return Object.values(data).some((v) => typeof v === 'number' && v > 0);
+}
+
+function mergeMetricData(existingData: any, incomingData: any): any {
+	if (!hasValidMetricData(existingData)) return incomingData;
+	if (!incomingData || typeof incomingData !== 'object') return existingData;
+
+	const merged: Record<string, any> = { ...incomingData };
+	for (const [key, oldVal] of Object.entries(existingData)) {
+		const newVal = merged[key];
+		if (typeof oldVal === 'number' && oldVal > 0 && (typeof newVal !== 'number' || newVal <= 0)) {
+			merged[key] = oldVal;
+		}
+	}
+	return merged;
 }
 
 /**
@@ -63,6 +90,7 @@ class QueueService {
 	private saveTimers: Record<string, any> = {};
 
 	private listeners: Set<() => void> = new Set();
+	private revision = 0;
 	private isDismounted = false;
 
 	private isFetchableStream(streamId: string): boolean {
@@ -70,9 +98,21 @@ class QueueService {
 		return !stream?.native;
 	}
 
+	private supportsNonSteam(streamId: string): boolean {
+		const stream = getAvailableStreams().find((s) => s.id === streamId);
+		return Boolean(stream?.supportsNonSteam);
+	}
+
 	private getDelay(streamId: string): number {
 		const stream = getAvailableStreams().find((s) => s.id === streamId);
 		return stream?.delay || 2000;
+	}
+
+	/**
+	 * Returns a monotonically increasing revision counter incremented whenever cache or queue state changes.
+	 */
+	public getRevision(): number {
+		return this.revision;
 	}
 
 	public subscribe(fn: () => void): () => void {
@@ -83,11 +123,19 @@ class QueueService {
 	}
 
 	private notify() {
+		this.revision += 1;
 		this.listeners.forEach((fn) => fn());
 	}
 
+	/**
+	 * Stops background workers, clears listeners, and flushes any buffered cache writes on plugin dismount.
+	 */
 	public dismount() {
 		this.isDismounted = true;
+		this.listeners.clear();
+		for (const streamId of Object.keys(this.pendingSaves)) {
+			void this.flushSaves(streamId);
+		}
 	}
 
 	/**
@@ -195,14 +243,28 @@ class QueueService {
 		if (!this.lowPriority[streamId]) this.lowPriority[streamId] = [];
 
 		let queuedCount = 0;
+		let stateChanged = false;
 		const toBatchLoad: string[] = [];
 		const settings = getSettings();
+		const allowNonSteam = this.supportsNonSteam(streamId);
 		const now = Math.floor(Date.now() / 1000);
 		const softLimit = (settings.softCacheDays || 30) * 24 * 60 * 60;
 		const hardLimit = (settings.hardCacheDays || 120) * 24 * 60 * 60;
 
 		for (const id of stringIds) {
 			const entry = this.getEntry(streamId, id);
+
+			// Skip AppID-only streams for non-Steam shortcuts without persisting to disk or burning API rate limits.
+			if (!allowNonSteam && isNonSteamApp(Number(id))) {
+				if (entry.state !== 'ERROR_CACHE') {
+					entry.state = 'ERROR_CACHE';
+					entry.data = null;
+					entry.fetchedAt = now;
+					entry.failCount = 0;
+					stateChanged = true;
+				}
+				continue;
+			}
 			
 			// State Lock: Drop duplicate requests
 			if (entry.state === 'QUEUED' || entry.state === 'FETCHING' || entry.state === 'BATCHING') {
@@ -274,8 +336,10 @@ class QueueService {
 			}
 		}
 
-		this.notify();
-		if (!this.isRateLimited[streamId]) {
+		if (stateChanged || toBatchLoad.length > 0 || queuedCount > 0) {
+			this.notify();
+		}
+		if (this.getPendingCount(streamId) > 0 && !this.isRateLimited[streamId]) {
 			this.startProcessing(streamId);
 		}
 
@@ -294,6 +358,36 @@ class QueueService {
 			this.highPriority[streamId]!.push(appId);
 		} else {
 			this.lowPriority[streamId] = this.lowPriority[streamId]!.filter((id) => id !== appId);
+			this.lowPriority[streamId]!.push(appId);
+		}
+	}
+
+	private recordFetchSuccess(streamId: string, appId: string, entry: CacheEntry, incomingData: any) {
+		entry.state = 'CACHED';
+		entry.data = mergeMetricData(entry.data, incomingData);
+		entry.fetchedAt = Math.floor(Date.now() / 1000);
+		entry.failCount = 0;
+		this.batchSave(streamId, appId, { data: entry.data, fetchedAt: entry.fetchedAt, error: false });
+	}
+
+	private recordFetchFailure(streamId: string, appId: string, entry: CacheEntry) {
+		entry.failCount += 1;
+		if (entry.failCount >= 3) {
+			const now = Math.floor(Date.now() / 1000);
+			// Preserve previously cached positive metrics instead of clobbering them on transient refresh errors.
+			if (hasValidMetricData(entry.data)) {
+				entry.state = 'CACHED';
+				entry.fetchedAt = now;
+				entry.failCount = 0;
+				this.batchSave(streamId, appId, { data: entry.data, fetchedAt: now, error: false });
+			} else {
+				entry.state = 'ERROR_CACHE';
+				entry.data = null;
+				entry.fetchedAt = now;
+				this.batchSave(streamId, appId, { data: null, fetchedAt: now, error: true });
+			}
+		} else {
+			entry.state = 'QUEUED';
 			this.lowPriority[streamId]!.push(appId);
 		}
 	}
@@ -328,12 +422,7 @@ class QueueService {
 				if (this.isDismounted) break;
 
 				if (res.success && res.result && !res.result.error) {
-					entry.state = 'CACHED';
-					entry.data = res.result.data;
-					entry.fetchedAt = Math.floor(Date.now() / 1000);
-					entry.failCount = 0;
-
-					this.batchSave(streamId, appId, { data: entry.data, fetchedAt: entry.fetchedAt, error: false });
+					this.recordFetchSuccess(streamId, appId, entry, res.result.data);
 				} else {
 					const status = Number(res?.result?.status) || 0;
 
@@ -349,30 +438,12 @@ class QueueService {
 						this.startRecoveryLoop(streamId, retrySeconds);
 						break;
 					} else {
-						entry.failCount += 1;
-						if (entry.failCount >= 3) {
-							entry.state = 'ERROR_CACHE';
-							entry.data = null;
-							entry.fetchedAt = Math.floor(Date.now() / 1000);
-							this.batchSave(streamId, appId, { data: null, fetchedAt: entry.fetchedAt, error: true });
-						} else {
-							entry.state = 'QUEUED';
-							this.lowPriority[streamId]!.push(appId);
-						}
+						this.recordFetchFailure(streamId, appId, entry);
 					}
 				}
 			} catch (error) {
 				if (this.isDismounted) break;
-				entry.failCount += 1;
-				if (entry.failCount >= 3) {
-					entry.state = 'ERROR_CACHE';
-					entry.data = null;
-					entry.fetchedAt = Math.floor(Date.now() / 1000);
-					this.batchSave(streamId, appId, { data: null, fetchedAt: entry.fetchedAt, error: true });
-				} else {
-					entry.state = 'QUEUED';
-					this.lowPriority[streamId]!.push(appId);
-				}
+				this.recordFetchFailure(streamId, appId, entry);
 			}
 
 			this.notify();
@@ -424,11 +495,7 @@ class QueueService {
 				if (this.isDismounted) break;
 
 				if (res.success && res.result && !res.result.error) {
-					entry.state = 'CACHED';
-					entry.data = res.result.data;
-					entry.fetchedAt = Math.floor(Date.now() / 1000);
-					entry.failCount = 0;
-					this.batchSave(streamId, appId, { data: entry.data, fetchedAt: entry.fetchedAt, error: false });
+					this.recordFetchSuccess(streamId, appId, entry, res.result.data);
 
 					this.isRateLimited[streamId] = false;
 					delete this.rateLimitUntil[streamId];
@@ -446,16 +513,7 @@ class QueueService {
 						logger.warn(`QueueService [${streamId}]: Still rate limited during recovery. Sleeping ${sleepTime}s.`);
 						this.notify();
 					} else {
-						entry.failCount += 1;
-						if (entry.failCount >= 3) {
-							entry.state = 'ERROR_CACHE';
-							entry.data = null;
-							entry.fetchedAt = Math.floor(Date.now() / 1000);
-							this.batchSave(streamId, appId, { data: null, fetchedAt: entry.fetchedAt, error: true });
-						} else {
-							entry.state = 'QUEUED';
-							this.lowPriority[streamId]!.push(appId);
-						}
+						this.recordFetchFailure(streamId, appId, entry);
 						this.isRateLimited[streamId] = false;
 						delete this.rateLimitUntil[streamId];
 						this.notify();

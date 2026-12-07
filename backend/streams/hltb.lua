@@ -33,27 +33,18 @@ function M.fetch(app_id)
 		local total = 0
 		local count = 0
 
-		if type(result_data.story) == "number" and result_data.story > 0 then
-			total = total + result_data.story
-			count = count + 1
-		end
-		if type(result_data.extras) == "number" and result_data.extras > 0 then
-			total = total + result_data.extras
-			count = count + 1
-		end
-		if type(result_data.complete) == "number" and result_data.complete > 0 then
-			total = total + result_data.complete
-			count = count + 1
+		for _, field in ipairs({ "story", "extras", "complete" }) do
+			local val = result_data[field]
+			if type(val) == "number" and val > 0 then
+				total = total + val
+				count = count + 1
+			end
 		end
 
-		if count > 0 then
-			result_data.all_styles = math.floor(total / count)
-		else
-			result_data.all_styles = nil
-		end
+		result_data.all_styles = count > 0 and math.floor(total / count) or nil
 	end
 
-	return { data = result_data or nil, error = false, status = 200 }
+	return { data = result_data, error = false, status = 200 }
 end
 
 return M

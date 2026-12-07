@@ -103,6 +103,55 @@ function M.get_batch(stream_id, app_ids)
 	return result
 end
 
+local function has_valid_metric_data(data)
+	if type(data) ~= "table" then
+		return false
+	end
+	for _, v in pairs(data) do
+		if type(v) == "number" and v > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+local function merge_entry(existing, incoming)
+	if type(existing) ~= "table" or type(incoming) ~= "table" then
+		return incoming
+	end
+
+	local old_data = existing.data
+	if not has_valid_metric_data(old_data) then
+		return incoming
+	end
+
+	-- Keep previously cached metrics intact if a background refresh errors or returns an empty payload.
+	if incoming.error or type(incoming.data) ~= "table" then
+		return {
+			data = old_data,
+			fetchedAt = incoming.fetchedAt or existing.fetchedAt,
+			error = false,
+		}
+	end
+
+	local merged_data = {}
+	for k, v in pairs(incoming.data) do
+		merged_data[k] = v
+	end
+	for k, old_val in pairs(old_data) do
+		local new_val = merged_data[k]
+		if type(old_val) == "number" and old_val > 0 and (type(new_val) ~= "number" or new_val <= 0) then
+			merged_data[k] = old_val
+		end
+	end
+
+	return {
+		data = merged_data,
+		fetchedAt = incoming.fetchedAt or existing.fetchedAt,
+		error = false,
+	}
+end
+
 --- Persists a batch of updated cache entries to memory and the local filesystem.
 --- Consumes a stream ID and a dictionary of new data payloads.
 --- Returns true on complete success, performing atomic disk writes to prevent corruption.
@@ -123,7 +172,7 @@ function M.save_batch(stream_id, new_data)
 	for chunk_id, updates in pairs(chunk_updates) do
 		local chunk_data = load_chunk(stream_id, chunk_id)
 		for id, entry_payload in pairs(updates) do
-			chunk_data[id] = entry_payload
+			chunk_data[id] = merge_entry(chunk_data[id], entry_payload)
 		end
 		if not save_chunk(stream_id, chunk_id, chunk_data) then
 			all_success = false

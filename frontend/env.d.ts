@@ -9,6 +9,5 @@ declare global {
 		}
 	}
 	var MainWindowBrowserManager: any;
-	var collectionStore: any;
-	var uiStore: any;
+	var appStore: any;
 }

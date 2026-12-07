@@ -31,6 +31,7 @@ for _, stream in ipairs(registry) do
 		tag = stream.tag or stream.name,
 		delay = stream.delay or 500,
 		native = stream.native == true,
+		supportsNonSteam = stream.supportsNonSteam == true,
 		metrics = safe_metrics,
 	})
 end

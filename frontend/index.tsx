@@ -1,20 +1,18 @@
 import { Millennium, definePlugin, IconsModule, sleep } from '@steambrew/client';
-import { initSettings } from './services/settings';
+import { getAvailableStreams, initSettings } from './services/settings';
 import SettingsMenu from './ui/SettingsMenu';
 import { logger } from './services/logger';
 import { injectNativeSortingDropdown, cleanupInjectors } from './utils/injectors';
 import { queueService } from './services/queue';
-
-declare global {
-	var MainWindowBrowserManager: any;
-}
 
 let isDismounted = false;
 
 async function OnPopupCreation(popup: any) {
 	if (popup.m_strName === 'SP Desktop_uid0') {
 		injectNativeSortingDropdown();
-		await initSettings();
+		if (getAvailableStreams().length === 0) {
+			await initSettings();
+		}
 
 		while (true) {
 			if (isDismounted) break;
