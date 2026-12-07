@@ -22,6 +22,7 @@ export interface DataStream {
 	tag: string;
 	delay?: number;
 	native?: boolean;
+	supportsNonSteam?: boolean;
 	metrics: Metric[];
 }
 
@@ -30,7 +31,7 @@ export interface DataStream {
  */
 export interface ShowcaseSortState {
 	metric: string;
-	sortDirection: 'asc' | 'desc';
+	sortDirection: 'asc' | 'desc' | '';
 }
 
 /**
@@ -40,7 +41,7 @@ export interface ShowcaseSortState {
 export interface PluginSettings {
 	enabledStreams: Record<string, boolean>;
 	enabledMetrics: Record<string, boolean>;
-	sortDirection: 'asc' | 'desc';
+	sortDirection: 'asc' | 'desc' | '';
 	lastUsedMetric: string;
 	showcaseSortStates: Record<string, ShowcaseSortState>;
 	softCacheDays: number;
@@ -57,7 +58,7 @@ interface BackendResponse<T> {
 const DEFAULT_SETTINGS: PluginSettings = {
 	enabledStreams: {},
 	enabledMetrics: {},
-	sortDirection: 'asc',
+	sortDirection: '',
 	lastUsedMetric: '',
 	showcaseSortStates: {},
 	softCacheDays: 30,
@@ -73,6 +74,7 @@ const ClearCacheRpc = callable<[], string>('ClearCache');
 let cachedSettings: PluginSettings = { ...DEFAULT_SETTINGS };
 let cachedStreams: DataStream[] = [];
 const settingsListeners = new Set<() => void>();
+let saveGeneration = 0;
 
 /**
  * Registers a listener callback invoked whenever plugin settings are updated.
@@ -158,34 +160,41 @@ export function getAvailableStreams(): DataStream[] {
  */
 export async function saveSettings(settings: PluginSettings): Promise<boolean> {
 	const previousSettings = cachedSettings;
+	const generation = ++saveGeneration;
 	cachedSettings = settings;
 
 	setLoggingEnabled(settings.enableLogging);
 	notifySettingsListeners();
+
+	const rollbackIfLatest = () => {
+		if (generation === saveGeneration) {
+			cachedSettings = previousSettings;
+			setLoggingEnabled(previousSettings.enableLogging);
+			notifySettingsListeners();
+		}
+	};
+
 	try {
 		const payload = { settings_json: JSON.stringify(settings) };
 		const responseJson = await SaveSettingsRpc(payload);
 
 		if (!responseJson) {
 			logger.warn('SaveSettingsRpc returned no response. Save aborted.');
-			cachedSettings = previousSettings;
-			notifySettingsListeners();
+			rollbackIfLatest();
 			return false;
 		}
 
 		const res: BackendResponse<void> = JSON.parse(responseJson);
 		if (!res.success) {
 			logger.error('Failed to save settings to disk:', res.error);
-			cachedSettings = previousSettings;
-			notifySettingsListeners();
+			rollbackIfLatest();
 			return false;
 		}
 
 		return true;
 	} catch (error) {
 		logger.error('Exception during settings save operation:', error);
-		cachedSettings = previousSettings;
-		notifySettingsListeners();
+		rollbackIfLatest();
 		return false;
 	}
 }
