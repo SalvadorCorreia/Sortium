@@ -31,14 +31,11 @@ Work *with* Steam Millennium and Steam's native React tree, never against them:
   - MobX `@observer` lazily defines a non-configurable `this.render` on first render; intercept that initial `Object.defineProperty` when patching `@observer` class prototypes.
   - React 18 double-buffers Fibers (`current` vs `alternate`); inspect both when walking `_reactInternals` during render.
 
-## 4. Separation of Concerns, Code Hygiene & Anti-Patterns
-Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly — avoid classic defensive/agentic bloat:
+## 4. Separation of Concerns & Code Hygiene
+Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly (especially §5 Anti-Patterns and §6 Millennium Store Compliance):
 - **Controllers vs. Dumb UI:** Keep prototype/Fiber interception in `frontend/utils/injectors.tsx` and pure data/formatting logic in `frontend/utils/sorting.ts`. Components in `frontend/ui/` (`SortiumDirectionToggle`, `SortiumStreamStatus`) must remain purely presentational and accept resolved props (including cached CSS classes).
-- **Keep Infrastructure Stream-Agnostic:** `cache.lua`, `queue.ts`, `settings.ts`, and `injectors.tsx` must **never** hardcode stream-specific fields (`story`, `all_styles`, etc.). Keep stream logic in `backend/streams/<id>.lua` or declarative maps in `frontend/utils/sorting.ts`.
-- **One Root Mechanism (No Defense-in-Depth Stacking):** Never stack two competing flags or workarounds for the same invariant. Fix the single root cause and cover it with a test.
-- **Trust Documented Invariants & Types:** Do not add speculative `Object.isExtensible`, redundant `Number.isFinite` on typed numbers, silent `try {} catch {}` around optional-chained reads, or speculative `export`s with no external consumer.
-- **Clean, Declarative Code:** Prefer lookup tables, early returns, and named intermediate variables over deep `if/else` or nested ternary chains. Generalize existing functions (`sortApps`, `formatMetricValue`) in place rather than duplicating helpers, and remove dead code/imports immediately.
-- **Lifecycle & Store Compliance:** Clean up every timer, interval, patch, and subscription on unmount/dismount, and keep `settings.json`, `plugin.json`, and `callable` IPC schemas backwards-compatible.
+- **Stream-Agnostic Infrastructure:** Keep stream-specific logic inside `backend/streams/<id>.lua` or declarative maps in `frontend/utils/sorting.ts` — never inside `cache.lua`, `queue.ts`, `settings.ts`, or `injectors.tsx`.
+- **Lean, Single-Mechanism Code:** Avoid defense-in-depth stacking, nested ternaries, speculative exports/helpers, and over-defensive padding on documented invariants. Clean up every timer, patch, and subscription on unmount/dismount.
 
 ## 5. Verification & Git Workflow
 - **Automated Behavioral Tests:** Run `pnpm test` (`tests/backend.lua` + `tests/frontend.test.mjs`) before declaring any change done. Add/update regression tests for every bug fix or new feature ([`docs/TESTING.md`](docs/TESTING.md)).
