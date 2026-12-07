@@ -7,9 +7,18 @@ import {
 	TextField,
 	Toggle,
 } from '@steambrew/client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { logger } from '../services/logger';
-import { initSettings, getSettings, getAvailableStreams, saveSettings, clearCache, type PluginSettings, type DataStream } from '../services/settings';
+import {
+	initSettings,
+	getSettings,
+	getAvailableStreams,
+	saveSettings,
+	subscribeSettings,
+	clearCache,
+	type PluginSettings,
+	type DataStream,
+} from '../services/settings';
 import { queueService } from '../services/queue';
 import { formatProgressFeedback } from '../utils/sorting';
 
@@ -23,9 +32,16 @@ export default function SettingsMenu() {
 	const [isConfirmingClear, setIsConfirmingClear] = useState(false);
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [syncFeedback, setSyncFeedback] = useState<{ text: string; color: string } | null>(null);
+	const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
 		let isMounted = true;
+		const unsubscribe = subscribeSettings(() => {
+			if (isMounted) {
+				setSettingsState(getSettings());
+				setStreams(getAvailableStreams());
+			}
+		});
 
 		initSettings().then(() => {
 			if (isMounted) {
@@ -36,22 +52,29 @@ export default function SettingsMenu() {
 
 		return () => {
 			isMounted = false;
+			unsubscribe();
+			if (feedbackTimerRef.current) {
+				clearTimeout(feedbackTimerRef.current);
+				feedbackTimerRef.current = null;
+			}
 		};
 	}, []);
 
+	const enabledFetchableIds = settings
+		? streams
+				.filter((stream) => !stream.native && settings.enabledStreams[stream.id] !== false)
+				.map((stream) => stream.id)
+		: [];
+	const enabledFetchableKey = enabledFetchableIds.join(',');
+
 	useEffect(() => {
-		if (!settings || streams.length === 0) return;
+		if (!enabledFetchableKey) return;
 
-		const enabledStreamIds = streams
-			.filter((stream) => settings.enabledStreams[stream.id] !== false)
-			.map((stream) => stream.id);
-
-		if (enabledStreamIds.length === 0) return;
-
+		const streamIds = enabledFetchableKey.split(',');
 		let wasRunning = false;
 
 		const updateFeedback = () => {
-			const progress = queueService.getSyncProgress(enabledStreamIds);
+			const progress = queueService.getSyncProgress(streamIds);
 			if (progress.isRunning || progress.totalPending > 0) {
 				wasRunning = true;
 				const feedback = formatProgressFeedback(progress, streams);
@@ -62,16 +85,10 @@ export default function SettingsMenu() {
 			}
 		};
 
-		// Check if sync is already active on mount (e.g. user reopened settings)
 		updateFeedback();
-
-		// Subscribe to real-time queue progress
 		const unsubscribe = queueService.subscribe(updateFeedback);
-
-		// Live countdown tick while rate limited
 		const interval = setInterval(() => {
-			const progress = queueService.getSyncProgress(enabledStreamIds);
-			if (progress.isRateLimited) {
+			if (queueService.getSyncProgress(streamIds).isRateLimited) {
 				updateFeedback();
 			}
 		}, 1000);
@@ -80,51 +97,22 @@ export default function SettingsMenu() {
 			unsubscribe();
 			clearInterval(interval);
 		};
-	}, [settings, streams]);
+	}, [enabledFetchableKey, streams]);
 
 	if (!settings) {
 		return <Field label="Loading Sortium Configuration..." />;
 	}
 
-	const toggleStreamMaster = async (streamId: string, checked: boolean) => {
-		const newSettings = {
-			...settings,
-			enabledStreams: { ...settings.enabledStreams, [streamId]: checked },
-		};
-		setSettingsState(newSettings);
-		await saveSettings(newSettings);
+	const patchSettings = async (patch: Partial<PluginSettings>) => {
+		const nextSettings = { ...getSettings(), ...patch };
+		setSettingsState(nextSettings);
+		await saveSettings(nextSettings);
 	};
 
-	const toggleMetric = async (metricId: string, checked: boolean) => {
-		const newSettings = {
-			...settings,
-			enabledMetrics: { ...settings.enabledMetrics, [metricId]: checked },
-		};
-		setSettingsState(newSettings);
-		await saveSettings(newSettings);
-	};
-
-	const toggleLogging = async (checked: boolean) => {
-		const newSettings = { ...settings, enableLogging: checked };
-		setSettingsState(newSettings);
-		await saveSettings(newSettings);
-	};
-
-	const updateSoftCacheDays = async (e: React.ChangeEvent<HTMLInputElement>) => {
+	const updateCacheDays = (field: 'softCacheDays' | 'hardCacheDays') => async (e: React.ChangeEvent<HTMLInputElement>) => {
 		const val = parseInt(e.target.value, 10);
 		if (!isNaN(val) && val > 0) {
-			const newSettings = { ...settings, softCacheDays: val };
-			setSettingsState(newSettings);
-			await saveSettings(newSettings);
-		}
-	};
-
-	const updateHardCacheDays = async (e: React.ChangeEvent<HTMLInputElement>) => {
-		const val = parseInt(e.target.value, 10);
-		if (!isNaN(val) && val > 0) {
-			const newSettings = { ...settings, hardCacheDays: val };
-			setSettingsState(newSettings);
-			await saveSettings(newSettings);
+			await patchSettings({ [field]: val });
 		}
 	};
 
@@ -140,23 +128,20 @@ export default function SettingsMenu() {
 	};
 
 	const executeForceSync = async () => {
-		if (!settings || streams.length === 0 || isSyncing) return;
+		if (streams.length === 0 || isSyncing) return;
 		setIsSyncing(true);
 
-		const enabledStreamIds = streams
-			.filter((stream) => settings.enabledStreams[stream.id] !== false)
-			.map((stream) => stream.id);
-
-		if (enabledStreamIds.length === 0) {
-			setSyncFeedback({ text: 'No streams enabled', color: '#ffc82c' });
+		if (enabledFetchableIds.length === 0) {
+			setSyncFeedback({ text: 'No external streams enabled', color: '#ffc82c' });
 			setIsSyncing(false);
-			setTimeout(() => setSyncFeedback(null), 4000);
+			if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+			feedbackTimerRef.current = setTimeout(() => setSyncFeedback(null), 4000);
 			return;
 		}
 
 		try {
-			await queueService.syncLibrary(enabledStreamIds);
-			const progress = queueService.getSyncProgress(enabledStreamIds);
+			await queueService.syncLibrary(enabledFetchableIds);
+			const progress = queueService.getSyncProgress(enabledFetchableIds);
 			const feedback = formatProgressFeedback(progress, streams);
 			setSyncFeedback({ text: feedback.text, color: feedback.color });
 		} catch (error) {
@@ -186,7 +171,11 @@ export default function SettingsMenu() {
 							>
 								<Toggle
 									value={isStreamEnabled}
-									onChange={(checked) => toggleStreamMaster(stream.id, checked)}
+									onChange={(checked) =>
+										void patchSettings({
+											enabledStreams: { ...getSettings().enabledStreams, [stream.id]: checked },
+										})
+									}
 								/>
 							</Field>
 
@@ -200,7 +189,11 @@ export default function SettingsMenu() {
 										>
 											<Toggle
 												value={settings.enabledMetrics[metric.id] !== false}
-												onChange={(checked) => toggleMetric(metric.id, checked)}
+												onChange={(checked) =>
+													void patchSettings({
+														enabledMetrics: { ...getSettings().enabledMetrics, [metric.id]: checked },
+													})
+												}
 											/>
 										</Field>
 									))}
@@ -224,7 +217,7 @@ export default function SettingsMenu() {
 						mustBeNumeric
 						rangeMin={1}
 						value={String(settings.softCacheDays)}
-						onChange={updateSoftCacheDays}
+						onChange={updateCacheDays('softCacheDays')}
 					/>
 				</Field>
 				<Field
@@ -238,7 +231,7 @@ export default function SettingsMenu() {
 						mustBeNumeric
 						rangeMin={1}
 						value={String(settings.hardCacheDays)}
-						onChange={updateHardCacheDays}
+						onChange={updateCacheDays('hardCacheDays')}
 					/>
 				</Field>
 				<Field label="Force Sync Library" description="Pushes all cached games into the background fetch queue immediately." bottomSeparator="standard">
@@ -286,7 +279,7 @@ export default function SettingsMenu() {
 					description="Print debug information to the Millennium developer console."
 					bottomSeparator="standard"
 				>
-					<Toggle value={settings.enableLogging} onChange={toggleLogging} />
+					<Toggle value={settings.enableLogging} onChange={(checked) => void patchSettings({ enableLogging: checked })} />
 				</Field>
 				<Field label="Last Used Metric" description={settings.lastUsedMetric || 'None'} bottomSeparator="none" />
 			</DialogControlsSection>
