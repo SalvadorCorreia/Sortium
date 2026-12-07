@@ -7,7 +7,7 @@ local M = {}
 local REQUEST_OPTIONS = {
 	timeout = 10000,
 	verify_ssl = true,
-	user_agent = "Sortium-Plugin/2.0.0",
+	user_agent = "Sortium-Plugin",
 }
 
 local function fail(tag, details, status, retry_after)
