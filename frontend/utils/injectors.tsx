@@ -48,7 +48,20 @@ function resolveSteamModules(): void {
 	}
 }
 
+function markShowcaseHeaderMemoBust(fiber: any): void {
+	// Stamp both current and workInProgress pendingProps so whichever fiber commits retains
+	// _sortiumBustMemo and prevents React.memo (W0) from bailing out when parent sc re-renders.
+	if (fiber?.pendingProps && typeof fiber.pendingProps === 'object') {
+		fiber.pendingProps._sortiumBustMemo = true;
+	}
+	if (fiber?.alternate?.pendingProps && typeof fiber.alternate.pendingProps === 'object') {
+		fiber.alternate.pendingProps._sortiumBustMemo = true;
+	}
+}
+
 function forceUpdateNativeCollectionViews(): void {
+	const updatedControllers = new Set<any>();
+
 	for (const inst of Array.from(patchedSortingDropdownInstances)) {
 		try {
 			if (inst?.updater?.isMounted && !inst.updater.isMounted(inst)) {
@@ -66,7 +79,10 @@ function forceUpdateNativeCollectionViews(): void {
 					passedGridController = true;
 				}
 				if (passedGridController && typeof curr.stateNode?.forceUpdate === 'function') {
-					curr.stateNode.forceUpdate();
+					if (!updatedControllers.has(curr.stateNode)) {
+						updatedControllers.add(curr.stateNode);
+						curr.stateNode.forceUpdate();
+					}
 					updatedParentController = true;
 				}
 			}
@@ -84,8 +100,12 @@ type SortingTarget =
 	| { type: 'collection'; zeFiber: any }
 	| { type: 'showcase'; showcaseKey: string; showcase: any; childElements: any[] | null };
 
+function isFreshSortArray(arr: any): boolean {
+	return Array.isArray(arr) && typeof (arr as any)._sortiumStateKey === 'undefined';
+}
+
 function extractShowcaseChildElements(siblingFiber: any): any[] | null {
-	const rawProps = siblingFiber?.pendingProps;
+	const rawProps = siblingFiber?.pendingProps ?? siblingFiber?.memoizedProps;
 	const children = Array.isArray(rawProps) ? rawProps : rawProps?.children;
 	if (!Array.isArray(children)) return null;
 	for (const el of children) {
@@ -103,31 +123,29 @@ function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 
 	for (let depth = 0; curr && depth < 10; depth++, curr = curr.return) {
 		// Check both current and workInProgress (alternate) fiber trees for the unprocessed childSections array created in this render pass.
-		const sectionsA = curr.sibling?.pendingProps?.childSections;
-		const sectionsB = curr.alternate?.sibling?.pendingProps?.childSections;
+		const sectionsA = curr.sibling?.pendingProps?.childSections ?? curr.sibling?.memoizedProps?.childSections;
+		const sectionsB =
+			curr.alternate?.sibling?.pendingProps?.childSections ?? curr.alternate?.sibling?.memoizedProps?.childSections;
 		if (Array.isArray(sectionsA)) {
-			if (!(sectionsA as any)._sortiumProcessed) return { type: 'collection', zeFiber: curr.sibling };
+			if (isFreshSortArray(sectionsA)) return { type: 'collection', zeFiber: curr.sibling };
 			fallbackGridFiber = fallbackGridFiber || curr.sibling;
 		}
 		if (Array.isArray(sectionsB)) {
-			if (!(sectionsB as any)._sortiumProcessed) return { type: 'collection', zeFiber: curr.alternate.sibling };
+			if (isFreshSortArray(sectionsB)) return { type: 'collection', zeFiber: curr.alternate.sibling };
 			fallbackGridFiber = fallbackGridFiber || curr.alternate.sibling;
 		}
 
 		// Check for Library Home Showcase header (W0) paired with a showcase grid sibling (childElements).
 		const showcase = curr.pendingProps?.showcase || curr.memoizedProps?.showcase;
 		if (showcase) {
-			// Ensure W0 (SimpleMemoComponent) never bails out when parent Showcase (sc) re-renders with a new childElements array.
-			if (curr.pendingProps && typeof curr.pendingProps === 'object') {
-				curr.pendingProps._sortiumBustMemo = true;
-			}
+			markShowcaseHeaderMemoBust(curr);
 			const showcaseKey = String(showcase.nShowcaseId ?? showcase.strCollectionId ?? 'default');
 			const elementsA = extractShowcaseChildElements(curr.sibling);
 			const elementsB = extractShowcaseChildElements(curr.alternate?.sibling);
-			if (elementsA && !(elementsA as any)._sortiumProcessed) {
+			if (isFreshSortArray(elementsA)) {
 				return { type: 'showcase', showcaseKey, showcase, childElements: elementsA };
 			}
-			if (elementsB && !(elementsB as any)._sortiumProcessed) {
+			if (isFreshSortArray(elementsB)) {
 				return { type: 'showcase', showcaseKey, showcase, childElements: elementsB };
 			}
 			fallbackShowcaseTarget = fallbackShowcaseTarget || {
@@ -143,11 +161,26 @@ function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 	return fallbackShowcaseTarget;
 }
 
+function buildSortStateKey(activeMetric: string, sortDirection: 'asc' | 'desc', nativeSortBy: number): string {
+	return activeMetric
+		? `${activeMetric}|${sortDirection}|${queueService.getRevision()}`
+		: `native|${nativeSortBy}|${sortDirection}`;
+}
+
+function setNonEnumerableProp(target: object, key: string, value: any): void {
+	Object.defineProperty(target, key, {
+		value,
+		writable: true,
+		configurable: true,
+		enumerable: false,
+	});
+}
+
 function syncShowcaseGridElements(
-	showcase: any,
 	childElements: any[] | null,
 	activeMetric: string,
 	sortDirection: 'asc' | 'desc',
+	nativeSortBy: number,
 ): number[] {
 	if (!Array.isArray(childElements) || childElements.length === 0) {
 		return [];
@@ -168,14 +201,23 @@ function syncShowcaseGridElements(
 	}
 
 	const appIds = appWrappers.map((w) => w.appid);
-	if (appWrappers.length === 0 || (childElements as any)._sortiumProcessed) {
+	if (appWrappers.length === 0) {
 		return appIds;
 	}
-	Object.defineProperty(childElements, '_sortiumProcessed', { value: true, enumerable: false });
 
-	const visibleAppCount = appWrappers.filter((w) => !w.innerProps.bHidePortrait).length;
+	const stateKey = buildSortStateKey(activeMetric, sortDirection, nativeSortBy);
+	if ((childElements as any)._sortiumStateKey === stateKey) {
+		return appIds;
+	}
+
+	const visibleAppCount: number =
+		typeof (childElements as any)._sortiumVisibleAppCount === 'number'
+			? (childElements as any)._sortiumVisibleAppCount
+			: appWrappers.filter((w) => !w.innerProps.bHidePortrait).length;
+	setNonEnumerableProp(childElements, '_sortiumVisibleAppCount', visibleAppCount);
 
 	let orderedWrappers = appWrappers;
+	let didReorder = false;
 	if (activeMetric) {
 		const streamId = activeMetric.split('_')[0] || 'hltb';
 		setTimeout(() => queueService.enqueue(appIds, streamId), 0);
@@ -186,19 +228,26 @@ function syncShowcaseGridElements(
 			(appId) => queueService.getCachedData(streamId, appId),
 			sortDirection,
 		);
+		setNonEnumerableProp(childElements, '_sortiumReversed', false);
+		didReorder = true;
 	} else {
-		const eSortBy = showcase?.eSortBy ?? 1;
-		const nativeDefaultDir = eSortBy === 1 ? 'asc' : 'desc';
-		if (sortDirection !== nativeDefaultDir) {
+		const nativeDefaultDir = nativeSortBy === 1 ? 'asc' : 'desc';
+		const shouldReverse = sortDirection !== nativeDefaultDir;
+		const wasReversed = Boolean((childElements as any)._sortiumReversed);
+		if (shouldReverse !== wasReversed) {
 			orderedWrappers = [...appWrappers].reverse();
+			setNonEnumerableProp(childElements, '_sortiumReversed', shouldReverse);
+			didReorder = true;
 		}
 	}
 
-	orderedWrappers.forEach((w, idx) => {
-		w.innerProps.bHidePortrait = idx >= visibleAppCount;
-	});
-
-	childElements.splice(0, childElements.length, ...headerElements, ...orderedWrappers.map((w) => w.el));
+	if (didReorder) {
+		orderedWrappers.forEach((w, idx) => {
+			w.innerProps.bHidePortrait = idx >= visibleAppCount;
+		});
+		childElements.splice(0, childElements.length, ...headerElements, ...orderedWrappers.map((w) => w.el));
+	}
+	setNonEnumerableProp(childElements, '_sortiumStateKey', stateKey);
 	return appIds;
 }
 
@@ -206,15 +255,21 @@ function syncCollectionGridSections(
 	zeFiber: any,
 	activeMetric: string,
 	sortDirection: 'asc' | 'desc',
+	nativeSortBy: number,
 ): number[] {
-	const rawOverviews = zeFiber?.pendingProps?.appOverviews;
+	const gridProps = zeFiber?.pendingProps ?? zeFiber?.memoizedProps;
+	const rawOverviews = gridProps?.appOverviews;
 	const appIds: number[] = Array.isArray(rawOverviews) ? rawOverviews.map((app: any) => app.appid) : [];
 
-	const sections: any[] | undefined = zeFiber?.pendingProps?.childSections;
-	if (!Array.isArray(sections) || sections.length === 0 || (sections as any)._sortiumProcessed) {
+	const sections: any[] | undefined = gridProps?.childSections;
+	if (!Array.isArray(sections) || sections.length === 0) {
 		return appIds;
 	}
-	Object.defineProperty(sections, '_sortiumProcessed', { value: true, enumerable: false });
+
+	const stateKey = buildSortStateKey(activeMetric, sortDirection, nativeSortBy);
+	if ((sections as any)._sortiumStateKey === stateKey) {
+		return appIds;
+	}
 
 	if (activeMetric) {
 		const streamId = activeMetric.split('_')[0] || 'hltb';
@@ -224,7 +279,10 @@ function syncCollectionGridSections(
 		}
 
 		const allItems = sections.flatMap((sec: any) => sec?.children || []);
-		if (allItems.length === 0) return appIds;
+		if (allItems.length === 0) {
+			setNonEnumerableProp(sections, '_sortiumStateKey', stateKey);
+			return appIds;
+		}
 
 		const sortedItems = sortApps(
 			allItems,
@@ -263,19 +321,58 @@ function syncCollectionGridSections(
 		}
 
 		sections.splice(0, sections.length, ...nextSections);
+		setNonEnumerableProp(sections, '_sortiumReversed', false);
+		setNonEnumerableProp(sections, '_sortiumStateKey', stateKey);
 		return appIds;
 	}
 
-	const eSortBy = zeFiber?.pendingProps?.eSortBy ?? 1;
-	const nativeDefaultDir = eSortBy === 1 ? 'asc' : 'desc';
-	if (sortDirection !== nativeDefaultDir) {
+	const nativeDefaultDir = nativeSortBy === 1 ? 'asc' : 'desc';
+	const shouldReverse = sortDirection !== nativeDefaultDir;
+	const wasReversed = Boolean((sections as any)._sortiumReversed);
+	if (shouldReverse !== wasReversed) {
 		sections.reverse();
 		sections.forEach((sec: any, idx: number) => {
 			sec?.children?.reverse?.();
 			if (sec) sec.sectionIndex = idx;
 		});
+		setNonEnumerableProp(sections, '_sortiumReversed', shouldReverse);
 	}
+	setNonEnumerableProp(sections, '_sortiumStateKey', stateKey);
 	return appIds;
+}
+
+function persistSortState(
+	target: SortingTarget,
+	nextMetric: string | undefined,
+	nextDirection: 'asc' | 'desc' | '',
+): void {
+	const current = getSettings();
+	if (target.type === 'showcase') {
+		const prevMetric = current.showcaseSortStates?.[target.showcaseKey]?.metric || '';
+		void saveSettings({
+			...current,
+			showcaseSortStates: {
+				...(current.showcaseSortStates || {}),
+				[target.showcaseKey]: {
+					metric: nextMetric ?? prevMetric,
+					sortDirection: nextDirection,
+				},
+			},
+		});
+		return;
+	}
+
+	void saveSettings({
+		...current,
+		...(nextMetric !== undefined ? { lastUsedMetric: nextMetric } : {}),
+		sortDirection: nextDirection,
+	});
+}
+
+function resolveCapsuleMetric(props: any): string {
+	if (typeof props?._sortiumMetric === 'string') return props._sortiumMetric;
+	if (props?.bShowFriendsAsIcons) return '';
+	return getSettings().lastUsedMetric;
 }
 
 function transformSortingDropdownVdom(instance: any, vdom: any): any {
@@ -297,35 +394,26 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	const showcaseState = isShowcase ? settings.showcaseSortStates?.[target.showcaseKey] : undefined;
 
 	let activeMetric = isShowcase ? showcaseState?.metric || '' : settings.lastUsedMetric;
+	let metricWasCleared = false;
 	if (activeMetric && getAvailableStreams().length > 0 && !filteredOptions.some((opt) => opt.data === activeMetric)) {
 		activeMetric = '';
-		setTimeout(() => {
-			const current = getSettings();
-			if (isShowcase) {
-				const prev = current.showcaseSortStates?.[target.showcaseKey];
-				if (!prev) return;
-				void saveSettings({
-					...current,
-					showcaseSortStates: {
-						...(current.showcaseSortStates || {}),
-						[target.showcaseKey]: { ...prev, metric: '' },
-					},
-				});
-			} else {
-				void saveSettings({ ...current, lastUsedMetric: '' });
-			}
-		}, 0);
+		metricWasCleared = true;
+		setTimeout(() => persistSortState(target, '', ''), 0);
 	}
 
 	const desiredSelection = activeMetric || dropdownEl.props.selectedOption;
-	const resolvedSelection = filteredOptions.some((opt) => opt.data === desiredSelection)
-		? desiredSelection
-		: filteredOptions[0]?.data;
+	const resolvedOption =
+		filteredOptions.find((opt) => opt.data === desiredSelection) || filteredOptions[0];
+	const resolvedSelection = resolvedOption?.data;
 
-	const defaultDirection = resolvedSelection === 1 ? 'asc' : 'desc';
-	const activeSortDirection = isShowcase
-		? showcaseState?.sortDirection || defaultDirection
-		: settings.sortDirection || defaultDirection;
+	const fallbackSortBy = isShowcase ? target.showcase?.eSortBy : target.zeFiber?.pendingProps?.eSortBy;
+	const nativeSortBy =
+		typeof dropdownEl.props.selectedOption === 'number' ? dropdownEl.props.selectedOption : (fallbackSortBy ?? 1);
+
+	const defaultDirection: 'asc' | 'desc' =
+		resolvedOption?.defaultDir || (resolvedSelection === 1 ? 'asc' : 'desc');
+	const persistedDirection = isShowcase ? showcaseState?.sortDirection : settings.sortDirection;
+	const activeSortDirection: 'asc' | 'desc' = (!metricWasCleared && persistedDirection) || defaultDirection;
 
 	if (activeMetric && dropdownEl.props.selectedOption !== 1 && typeof origOnChange === 'function') {
 		setTimeout(() => origOnChange({ data: 1 }), 0);
@@ -333,8 +421,8 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 
 	const collectionAppIds =
 		target.type === 'collection'
-			? syncCollectionGridSections(target.zeFiber, activeMetric, activeSortDirection)
-			: syncShowcaseGridElements(target.showcase, target.childElements, activeMetric, activeSortDirection);
+			? syncCollectionGridSections(target.zeFiber, activeMetric, activeSortDirection, nativeSortBy)
+			: syncShowcaseGridElements(target.childElements, activeMetric, activeSortDirection, nativeSortBy);
 
 	dropdownEl.props._sortiumFullOptions = fullOptions;
 	dropdownEl.props._sortiumOrigOnChange = origOnChange;
@@ -344,26 +432,7 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		const isCustom = typeof option?.data === 'string';
 		const nextMetric = isCustom ? option.data : '';
 		const nextDirection = option?.defaultDir || (option?.data === 1 ? 'asc' : 'desc');
-		const current = getSettings();
-
-		if (isShowcase) {
-			void saveSettings({
-				...current,
-				showcaseSortStates: {
-					...(current.showcaseSortStates || {}),
-					[target.showcaseKey]: {
-						metric: nextMetric,
-						sortDirection: nextDirection,
-					},
-				},
-			});
-		} else {
-			void saveSettings({
-				...current,
-				lastUsedMetric: nextMetric,
-				sortDirection: nextDirection,
-			});
-		}
+		persistSortState(target, nextMetric, nextDirection);
 
 		if (typeof origOnChange === 'function') {
 			origOnChange(isCustom ? { ...option, data: 1 } : option, ...args);
@@ -377,25 +446,8 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 			direction={activeSortDirection}
 			className={cachedIconButtonClass}
 			onToggle={() => {
-				const current = getSettings();
 				const nextDirection = activeSortDirection === 'asc' ? 'desc' : 'asc';
-				if (isShowcase) {
-					void saveSettings({
-						...current,
-						showcaseSortStates: {
-							...(current.showcaseSortStates || {}),
-							[target.showcaseKey]: {
-								metric: activeMetric,
-								sortDirection: nextDirection,
-							},
-						},
-					});
-				} else {
-					void saveSettings({
-						...current,
-						sortDirection: nextDirection,
-					});
-				}
+				persistSortState(target, isShowcase ? activeMetric : undefined, nextDirection);
 			}}
 		/>,
 	);
@@ -468,12 +520,7 @@ export function injectNativeSortingDropdown() {
 		if (cachedCapsuleMemo?.type && cachedSubscriptClass) {
 			activePatches.push(
 				afterPatch(cachedCapsuleMemo, 'type', ([props]: [any], vdom: any) => {
-					const activeMetric =
-						typeof props?._sortiumMetric === 'string'
-							? props._sortiumMetric
-							: props?.bShowFriendsAsIcons
-								? ''
-								: getSettings().lastUsedMetric;
+					const activeMetric = resolveCapsuleMetric(props);
 					// Context 1 (InCollection) restricts subscript badges to collection grid and showcase capsules.
 					if (
 						!activeMetric ||
