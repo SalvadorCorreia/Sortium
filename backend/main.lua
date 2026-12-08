@@ -83,7 +83,7 @@ function FetchStreamData(args_json)
 		return json.encode({ success = false, error = "Stream does not support fetching" })
 	end
 
-	local result = target_stream.fetch(args.app_id)
+	local result = target_stream.fetch(args.app_id, args)
 	return json.encode({ success = true, result = result })
 end
 

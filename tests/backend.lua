@@ -195,6 +195,8 @@ local main = require("main")
 local cache = require("cache")
 local settings = require("settings")
 local registry = require("streams.registry")
+local hltb_match = require("streams.hltb_match")
+local hltb_direct = require("streams.hltb_direct")
 
 local ok, err = pcall(function()
 	run_test("lifecycle hooks call millennium.ready", function()
@@ -207,7 +209,7 @@ local ok, err = pcall(function()
 		local res = json.decode(GetAvailableStreams())
 		assert(res.success and #res.data == 3)
 		assert(res.data[1].id == "steam" and res.data[1].native == true)
-		assert(res.data[2].id == "hltb" and res.data[2].native == false and res.data[2].supportsNonSteam == false)
+		assert(res.data[2].id == "hltb" and res.data[2].native == false and res.data[2].supportsNonSteam == true)
 		assert(res.data[3].id == "sh" and res.data[3].native == false and res.data[3].supportsNonSteam == false)
 		assert(registry.by_id["hltb"] ~= nil and registry.by_id["sh"] ~= nil)
 	end)
@@ -318,6 +320,156 @@ local ok, err = pcall(function()
 		assert(json.decode(ClearCache()).success)
 		local cleared = json.decode(GetCacheBatch(json.encode({ stream_id = "hltb", app_ids = { "440" } })))
 		assert(cleared.data["440"] == nil)
+	end)
+
+	run_test("hltb_match sanitizes, simplifies edition suffixes, and rejects non-Steam false positives", function()
+		assert(hltb_match.sanitize("Alan Wake™ Remastered®") == "Alan Wake Remastered")
+		assert(hltb_match.sanitize("Tom Clancy\xe2\x80\x99s Ghost Recon") == "Tom Clancy's Ghost Recon")
+		assert(hltb_match.simplify("Life is Strange Remastered") == "Life is Strange")
+		assert(hltb_match.simplify("Death Stranding - Director's Cut (2022)") == "Death Stranding")
+		assert(hltb_match.simplify("Baldur's Gate: Enhanced Edition - GOTY") == "Baldur's Gate")
+
+		assert(hltb_match.is_acceptable_match("Dispatch", "Dispatch", 0) == true)
+		assert(hltb_match.is_acceptable_match("Ghost Recon Breakpoint", "Tom Clancy's Ghost Recon Breakpoint", 13) == true)
+		assert(hltb_match.is_acceptable_match("Discord", "Discord Times", 6) == false)
+		assert(hltb_match.is_acceptable_match("My Custom Tool", "Custom Maid 3D", 10) == false)
+	end)
+
+	run_test("HLTB Option A routes non-Steam and empty Steam results to direct HLTB, never on 429", function()
+		hltb_direct.reset_state()
+		local calls = {}
+
+		local function make_hltb_mock(search_handler)
+			return function(url, opts)
+				table.insert(calls, url)
+				if url == "https://howlongtobeat.com/" then
+					return {
+						status = 200,
+						body = '<script src="/_next/static/abc123/_buildManifest.js"></script>',
+						headers = {},
+					}
+				elseif url == "https://howlongtobeat.com/_next/static/abc123/_buildManifest.js" then
+					return {
+						status = 200,
+						body = '"/api/search/site","/api/search/site/init"',
+						headers = {},
+					}
+				elseif url:find("^https://howlongtobeat%.com/api/search/site/init") then
+					return {
+						status = 200,
+						body = json.encode({ token = "tok123", hpKey = "hp", hpVal = "val" }),
+						headers = {},
+					}
+				elseif url == "https://howlongtobeat.com/api/search/site" then
+					local req_body = json.decode(opts.data)
+					assert(opts.headers["x-auth-token"] == "tok123")
+					assert(opts.headers["x-hp-key"] == "hp" and req_body.hp == "val")
+					return search_handler(table.concat(req_body.searchTerms, " "))
+				end
+				return { status = 404, body = "", headers = {} }
+			end
+		end
+
+		-- 1. Non-Steam game skips Augmented Steam completely and matches via direct HLTB.
+		local hltb_handler = make_hltb_mock(function(q)
+			if q == "Ghost Recon Breakpoint" then
+				return {
+					status = 200,
+					body = json.encode({
+						data = {
+							{ game_id = 67987, game_name = "Tom Clancy's Ghost Recon Breakpoint", comp_main = 84600, comp_plus = 199080, comp_100 = 356760, comp_all_count = 356 },
+						},
+					}),
+					headers = {},
+				}
+			end
+			return { status = 200, body = json.encode({ data = {} }), headers = {} }
+		end)
+		http_responder = hltb_handler
+
+		local non_steam = json.decode(FetchStreamData(json.encode({
+			stream_id = "hltb",
+			app_id = "3500000001",
+			display_name = "Ghost Recon Breakpoint",
+			is_non_steam = true,
+		})))
+		assert(non_steam.success and not non_steam.result.error)
+		assert(non_steam.result.data.story == 1410 and non_steam.result.data.extras == 3318)
+		for _, u in ipairs(calls) do
+			assert(not u:find("augmentedsteam"), "non-Steam shortcut must never hit Augmented Steam")
+		end
+
+		-- 2. Steam game with empty Augmented Steam response falls back and retries simplified title.
+		calls = {}
+		local base_mock = make_hltb_mock(function(q)
+			if q == "Life is Strange Remastered" then
+				return {
+					status = 200,
+					body = json.encode({
+						data = {
+							{ game_id = 102159, game_name = "Life is Strange Remastered Collection", comp_main = 73080, comp_plus = 84240, comp_100 = 94680, comp_all_count = 110 },
+						},
+					}),
+					headers = {},
+				}
+			elseif q == "Life is Strange" then
+				return {
+					status = 200,
+					body = json.encode({
+						data = {
+							{ game_id = 21702, game_name = "Life Is Strange", comp_main = 50760, comp_plus = 59040, comp_100 = 66600, comp_all_count = 6028 },
+						},
+					}),
+					headers = {},
+				}
+			end
+			return { status = 200, body = json.encode({ data = {} }), headers = {} }
+		end)
+		http_responder = function(url, opts)
+			if url:find("augmentedsteam") then
+				table.insert(calls, url)
+				return { status = 200, body = json.encode({}), headers = {} }
+			end
+			return base_mock(url, opts)
+		end
+
+		local lis = json.decode(FetchStreamData(json.encode({
+			stream_id = "hltb",
+			app_id = "1265920",
+			display_name = "Life is Strange Remastered",
+			is_non_steam = false,
+		})))
+		assert(lis.success and not lis.result.error)
+		assert(lis.result.data.story == 846, "simplified retry should resolve Life Is Strange (846 mins)")
+
+		-- 3. Augmented Steam 429 must NEVER fall back to direct HLTB.
+		calls = {}
+		http_responder = function(url)
+			table.insert(calls, url)
+			return { status = 429, body = "", headers = { ["Retry-After"] = "240" } }
+		end
+		local rate_limited = json.decode(FetchStreamData(json.encode({
+			stream_id = "hltb",
+			app_id = "1265920",
+			display_name = "Life is Strange Remastered",
+			is_non_steam = false,
+		})))
+		assert(rate_limited.success and rate_limited.result.error and rate_limited.result.status == 429)
+		assert(#calls == 1 and calls[1]:find("augmentedsteam"), "429 from Augmented Steam must not trigger HLTB fallback")
+
+		-- 4. Direct HLTB 429 does not blind-retry and enforces cooldown.
+		calls = {}
+		http_responder = function(url)
+			table.insert(calls, url)
+			return { status = 429, body = "", headers = { ["Retry-After"] = "120" } }
+		end
+		local direct_429 = hltb_direct.fetch_by_name("Dispatch")
+		assert(direct_429.error and direct_429.status == 429 and direct_429.retry_after == 120)
+		assert(#calls == 1, "direct HLTB 429 must not blind-retry")
+
+		local during_cooldown = hltb_direct.fetch_by_name("Dispatch")
+		assert(during_cooldown.error and during_cooldown.status == 429 and #calls == 1, "cooldown must block extra requests")
+		hltb_direct.reset_state()
 	end)
 
 	main.on_unload()
