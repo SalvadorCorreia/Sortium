@@ -21,7 +21,9 @@ let savedDiskSettings = {
 	enableLogging: false,
 };
 let failNextSave = false;
-const fetchedAppIds = [];
+let failAllSaves = false;
+let saveCalls = 0;
+const fetchPayloads = [];
 const cachedDiskData = {
 	'440': { data: { story: 120 }, fetchedAt: NOW, error: false },
 	'620': { data: { story: 600 }, fetchedAt: NOW, error: false },
@@ -49,14 +51,24 @@ const rpcHandlers = {
 					tag: 'HLTB',
 					delay: 10,
 					native: false,
-					supportsNonSteam: false,
+					supportsNonSteam: true,
 					metrics: [{ id: 'hltb_main', name: 'Main Story', type: 'time', defaultDir: 'desc' }],
+				},
+				{
+					id: 'sh',
+					name: 'Steam Hunters',
+					tag: 'SH',
+					delay: 10,
+					native: false,
+					supportsNonSteam: false,
+					metrics: [{ id: 'sh_median', name: 'Median Time', type: 'time', defaultDir: 'desc' }],
 				},
 			],
 		}),
 	GetSettings: async () => JSON.stringify({ success: true, data: savedDiskSettings }),
 	SaveSettings: async ({ settings_json }) => {
-		if (failNextSave) {
+		saveCalls += 1;
+		if (failAllSaves || failNextSave) {
 			failNextSave = false;
 			return JSON.stringify({ success: false, error: 'simulated disk error' });
 		}
@@ -73,7 +85,7 @@ const rpcHandlers = {
 	},
 	AppendToCache: async () => JSON.stringify({ success: true }),
 	FetchStreamData: async ({ args_json }) => {
-		fetchedAppIds.push(JSON.parse(args_json).app_id);
+		fetchPayloads.push(JSON.parse(args_json));
 		return JSON.stringify({ success: true, result: { data: { story: 300 }, error: false, status: 200 } });
 	},
 };
@@ -221,10 +233,10 @@ before(async () => {
 
 	global.appStore = {
 		m_mapApps: new Map([
-			[440, { appid: 440, app_type: 1, sort_as: 'tf2' }],
-			[620, { appid: 620, app_type: 1, sort_as: 'portal 2' }],
-			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game' }],
-			[999999, { appid: 999999, app_type: 0x40000001, sort_as: 'shortcut bitmask' }],
+			[440, { appid: 440, app_type: 1, sort_as: 'tf2', display_name: 'Team Fortress 2' }],
+			[620, { appid: 620, app_type: 1, sort_as: 'portal 2', display_name: 'Portal 2' }],
+			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game', display_name: 'Alan Wake Remastered' }],
+			[999999, { appid: 999999, app_type: 0x40000001, sort_as: 'shortcut bitmask', display_name: 'Ghost Recon Breakpoint' }],
 		]),
 		GetAppOverviewByAppID: (id) => global.appStore.m_mapApps.get(id),
 	};
@@ -294,22 +306,37 @@ describe('settings service', () => {
 });
 
 describe('queue service', () => {
-	test('skips non-Steam shortcuts without network calls and does not notify when already cached', async () => {
+	test('skips non-Steam shortcuts for AppID-only streams (sh) and does not notify when already cached', async () => {
 		const revBefore = queueMod.queueService.getRevision();
-		const res = await queueMod.queueService.enqueue([440, 620, 3500000001, 999999], 'hltb');
+		const res = await queueMod.queueService.enqueue([440, 620, 3500000001, 999999], 'sh');
 
 		assert.equal(res.queued, 0);
-		assert.equal(fetchedAppIds.length, 0);
-		assert.equal(queueMod.queueService.getEntryState('hltb', 3500000001), 'ERROR_CACHE');
-		assert.equal(queueMod.queueService.getEntryState('hltb', 999999), 'ERROR_CACHE');
-		assert.equal(queueMod.queueService.hasCacheEntry('hltb', 3500000001), true);
+		assert.equal(fetchPayloads.length, 0);
+		assert.equal(queueMod.queueService.getEntryState('sh', 3500000001), 'ERROR_CACHE');
+		assert.equal(queueMod.queueService.getEntryState('sh', 999999), 'ERROR_CACHE');
+		assert.equal(queueMod.queueService.hasCacheEntry('sh', 3500000001), true);
 
 		const revAfterLoad = queueMod.queueService.getRevision();
 		assert.ok(revAfterLoad > revBefore);
 
 		// Re-enqueueing already-cached games must be a silent no-op (prevents 1s re-render loops).
-		await queueMod.queueService.enqueue([440, 620, 3500000001, 999999], 'hltb');
+		await queueMod.queueService.enqueue([440, 620, 3500000001, 999999], 'sh');
 		assert.equal(queueMod.queueService.getRevision(), revAfterLoad);
+	});
+
+	test('queues non-Steam shortcuts for streams with supportsNonSteam=true (hltb) and forwards display_name', async () => {
+		const res = await queueMod.queueService.enqueue([440, 620, 3500000001], 'hltb');
+		assert.equal(res.queued, 1);
+
+		// Wait briefly for the background worker (delay=10ms) to process the single shortcut.
+		await new Promise((r) => setTimeout(r, 40));
+
+		const shortcutPayload = fetchPayloads.find((p) => p.app_id === '3500000001');
+		assert.ok(shortcutPayload, 'expected non-Steam shortcut fetch payload');
+		assert.equal(shortcutPayload.stream_id, 'hltb');
+		assert.equal(shortcutPayload.display_name, 'Alan Wake Remastered');
+		assert.equal(shortcutPayload.is_non_steam, true);
+		assert.equal(queueMod.queueService.getCachedData('hltb', 3500000001)?.story, 300);
 	});
 });
 
@@ -431,5 +458,50 @@ describe('native Steam injectors', () => {
 		ddStorage._reactInternals = { return: { sibling: null, alternate: null } };
 		ddStorage.render();
 		assert.equal(ddStorage.render().props.children.length, 2);
+	});
+
+	test('does not loop SaveSettings when clearing a disabled active metric fails on disk', async () => {
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			lastUsedMetric: 'hltb_main',
+			sortDirection: 'desc',
+			enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, hltb_main: false },
+		});
+
+		const dd = new MockSortingDropDown();
+		dd.props = { initialValue: 1, onSortChangeCallback: () => {} };
+		const sections = [{ subSectionName: 'A', children: [{ m_overview: { appid: 440, sort_as: 'a' } }] }];
+		dd.forceUpdate = () => {
+			dd.render();
+		};
+		dd._reactInternals = {
+			return: {
+				sibling: {
+					pendingProps: {
+						appOverviews: [{ appid: 440 }],
+						childSections: sections,
+						eSortBy: 1,
+					},
+				},
+				alternate: null,
+			},
+		};
+
+		const callsBefore = saveCalls;
+		failAllSaves = true;
+		try {
+			dd.render();
+			dd.render();
+			await new Promise((r) => setTimeout(r, 30));
+			assert.equal(saveCalls - callsBefore, 1);
+		} finally {
+			failAllSaves = false;
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				lastUsedMetric: '',
+				sortDirection: '',
+				enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, hltb_main: true },
+			});
+		}
 	});
 });
