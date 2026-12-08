@@ -11,6 +11,7 @@
 		"build": "millennium-ttc --build prod",
 		"test:backend": "luac -p backend/*.lua backend/streams/*.lua && lua tests/backend.lua",
 		"test:frontend": "node --test tests/frontend.test.mjs",
+		"test:hltb-live": "lua tests/hltb_live.lua",
 		"test": "pnpm run test:backend && pnpm run test:frontend"
 	},
 	"devDependencies": {
