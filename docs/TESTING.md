@@ -5,9 +5,10 @@ Sortium maintains a zero-dependency automated test suite covering both the Lua b
 ## Running Tests
 
 ```bash
-pnpm test               # Run both backend and frontend test suites
-pnpm run test:backend   # Lua syntax check (luac -p) + tests/backend.lua
-pnpm run test:frontend  # Node built-in test runner on tests/frontend.test.mjs
+pnpm test                # Run both offline backend and frontend test suites
+pnpm run test:backend    # Lua syntax check (luac -p) + tests/backend.lua
+pnpm run test:frontend   # Node built-in test runner on tests/frontend.test.mjs
+pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & HowLongToBeat
 ```
 
 ## Suite Layout
@@ -18,6 +19,7 @@ pnpm run test:frontend  # Node built-in test runner on tests/frontend.test.mjs
   - External stream parsing (`hltb.lua`, `sh.lua`) and `http.lua` `429` + `Retry-After` handling.
   - Chunked cache persistence and stream-agnostic non-destructive merging (`cache.lua`).
   - Full `backend/main.lua` IPC surface (`GetAvailableStreams`, `GetSettings`, `SaveSettings`, `FetchStreamData`, `AppendToCache`, `GetCacheBatch`, `ClearCache`).
+- [`tests/hltb_live.lua`](../tests/hltb_live.lua) — Live network smoke check (also run weekly by `.github/workflows/hltb-monitor.yml`) exercising `backend/streams/hltb.lua` against Augmented Steam and direct `howlongtobeat.com` discovery/search.
 - [`tests/frontend.test.mjs`](../tests/frontend.test.mjs) — Compiles the real `frontend/` TypeScript modules into a temporary directory and runs behavioral tests via Node's built-in `node:test`. Covers:
   - Pure sorting, filtering, tie-breaking, and formatting (`sorting.ts`).
   - Settings pub/sub and concurrent rollback protection (`settings.ts`).
