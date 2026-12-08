@@ -15,6 +15,21 @@ local function fail(tag, details, status, retry_after)
 	return nil, { data = nil, error = true, details = details, status = status or 0, retry_after = retry_after }
 end
 
+--- Extracts a positive numeric Retry-After delay in seconds from HTTP response headers.
+--- Consumes a headers table and returns the delay in seconds, or nil if absent/invalid.
+function M.parse_retry_after(headers)
+	for k, v in pairs(headers or {}) do
+		if string.lower(tostring(k)) == "retry-after" then
+			local secs = tonumber(v)
+			if secs and secs > 0 then
+				return secs
+			end
+			return nil
+		end
+	end
+	return nil
+end
+
 --- Performs a validated HTTP GET request and decodes the JSON response body for a stream.
 --- Consumes a stream tag, raw AppID, and URL builder callback, returning the decoded body or an error table.
 function M.fetch_json(tag, app_id, build_url)
@@ -29,14 +44,12 @@ function M.fetch_json(tag, app_id, build_url)
 	end
 
 	if res.status ~= 200 then
-		local retry_after = nil
-		for k, v in pairs(res.headers or {}) do
-			if string.lower(tostring(k)) == "retry-after" then
-				retry_after = tonumber(v)
-				break
-			end
-		end
-		return fail(tag, "HTTP Status " .. tostring(res.status) .. " for AppID " .. tostring(numeric_id), res.status, retry_after)
+		return fail(
+			tag,
+			"HTTP Status " .. tostring(res.status) .. " for AppID " .. tostring(numeric_id),
+			res.status,
+			M.parse_retry_after(res.headers)
+		)
 	end
 
 	local parsed_ok, body = pcall(json.decode, res.body)

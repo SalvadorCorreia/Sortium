@@ -9,13 +9,29 @@ const fetchStreamData = callable<[{ args_json: string }], string>('FetchStreamDa
 const SHORTCUT_APP_TYPE = 0x40000000; // Steam k_EAppType_Shortcut (1073741824)
 const SHORTCUT_APP_ID_MIN = 0x80000000; // Non-Steam shortcuts use crc32 | 0x80000000
 
+function getAppOverview(appId: number): any {
+	if (typeof appStore === 'undefined') return null;
+	return appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId) ?? null;
+}
+
 function isNonSteamApp(appId: number): boolean {
 	if (appId <= 0 || appId >= SHORTCUT_APP_ID_MIN) return true;
-	const overview =
-		typeof appStore !== 'undefined'
-			? (appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId))
-			: null;
+	const overview = getAppOverview(appId);
 	return typeof overview?.app_type === 'number' && (overview.app_type & SHORTCUT_APP_TYPE) !== 0;
+}
+
+function buildFetchPayload(streamId: string, appId: string): Record<string, any> {
+	const numericId = Number(appId);
+	const overview = getAppOverview(numericId);
+	const payload: Record<string, any> = {
+		stream_id: streamId,
+		app_id: appId,
+		is_non_steam: isNonSteamApp(numericId),
+	};
+	if (typeof overview?.display_name === 'string' && overview.display_name.length > 0) {
+		payload.display_name = overview.display_name;
+	}
+	return payload;
 }
 
 function hasValidMetricData(data: any): boolean {
@@ -415,7 +431,7 @@ class QueueService {
 			entry.state = 'FETCHING';
 
 			try {
-				const payload = { stream_id: streamId, app_id: appId };
+				const payload = buildFetchPayload(streamId, appId);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
 				const res = JSON.parse(raw);
 
@@ -488,7 +504,7 @@ class QueueService {
 			entry.state = 'FETCHING';
 
 			try {
-				const payload = { stream_id: streamId, app_id: appId };
+				const payload = buildFetchPayload(streamId, appId);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
 				const res = JSON.parse(raw);
 

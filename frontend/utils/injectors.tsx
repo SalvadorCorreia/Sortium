@@ -14,6 +14,7 @@ let cachedIconButtonClass: string | undefined;
 
 const activePatches: Patch[] = [];
 const patchedSortingDropdownInstances = new Set<any>();
+const autoClearedMetrics = new Set<string>();
 let unsubscribeNativeDropdownSettings: (() => void) | null = null;
 let unsubscribeNativeQueueUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -393,12 +394,18 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	const isShowcase = target.type === 'showcase';
 	const showcaseState = isShowcase ? settings.showcaseSortStates?.[target.showcaseKey] : undefined;
 
+	const targetKey = isShowcase ? target.showcaseKey : 'collection';
 	let activeMetric = isShowcase ? showcaseState?.metric || '' : settings.lastUsedMetric;
 	let metricWasCleared = false;
 	if (activeMetric && getAvailableStreams().length > 0 && !filteredOptions.some((opt) => opt.data === activeMetric)) {
+		const staleKey = `${targetKey}:${activeMetric}`;
 		activeMetric = '';
 		metricWasCleared = true;
-		setTimeout(() => persistSortState(target, '', ''), 0);
+		// Attempt disk persistence once per stale metric so a failed SaveSettings rollback cannot loop endlessly.
+		if (!autoClearedMetrics.has(staleKey)) {
+			autoClearedMetrics.add(staleKey);
+			setTimeout(() => persistSortState(target, '', ''), 0);
+		}
 	}
 
 	const desiredSelection = activeMetric || dropdownEl.props.selectedOption;
@@ -432,6 +439,9 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		const isCustom = typeof option?.data === 'string';
 		const nextMetric = isCustom ? option.data : '';
 		const nextDirection = option?.defaultDir || (option?.data === 1 ? 'asc' : 'desc');
+		if (nextMetric) {
+			autoClearedMetrics.delete(`${targetKey}:${nextMetric}`);
+		}
 		persistSortState(target, nextMetric, nextDirection);
 
 		if (typeof origOnChange === 'function') {
@@ -587,6 +597,7 @@ export function cleanupInjectors() {
 			} catch {}
 		}
 		patchedSortingDropdownInstances.clear();
+		autoClearedMetrics.clear();
 	} catch (err) {
 		logger.warn('Failed to restore native dropdown patches cleanly:', err);
 	}

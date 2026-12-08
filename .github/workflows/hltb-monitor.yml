@@ -1,0 +1,24 @@
+name: HLTB Endpoint Monitor
+
+on:
+  schedule:
+    # Weekly health check (Mondays at 09:00 UTC) to catch HowLongToBeat API or scraping changes early.
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-hltb:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Lua
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.4 curl
+
+      - name: Run live HLTB endpoint check
+        run: lua tests/hltb_live.lua
