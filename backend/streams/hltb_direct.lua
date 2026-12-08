@@ -1,11 +1,13 @@
 local http = require("http")
 local json = require("json")
 local logger = require("logger")
+local stream_http = require("streams.http")
 local matcher = require("streams.hltb_match")
 
 local M = {}
 
-local BASE_URL = "https://howlongtobeat.com/"
+local BASE_ORIGIN = "https://howlongtobeat.com"
+local BASE_URL = BASE_ORIGIN .. "/"
 local USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 local TIMEOUT_MS = 10000
 local TOKEN_TTL = 300
@@ -16,18 +18,6 @@ local cached_search_url = nil
 local cached_auth = nil
 local auth_expires_at = 0
 local cooldown_until = 0
-
-local function parse_retry_after(headers)
-	for k, v in pairs(headers or {}) do
-		if string.lower(tostring(k)) == "retry-after" then
-			local secs = tonumber(v)
-			if secs and secs > 0 then
-				return secs
-			end
-		end
-	end
-	return nil
-end
 
 local function base_headers()
 	return {
@@ -81,7 +71,7 @@ local function discover_search_url()
 	if home_res.status ~= 200 or type(home_res.body) ~= "string" then
 		return nil, {
 			status = home_res.status or 0,
-			retry_after = parse_retry_after(home_res.headers),
+			retry_after = stream_http.parse_retry_after(home_res.headers),
 			details = "HLTB homepage HTTP " .. tostring(home_res.status),
 		}
 	end
@@ -161,7 +151,7 @@ local function fetch_auth(force_refresh)
 	if res.status ~= 200 then
 		return nil, {
 			status = res.status,
-			retry_after = parse_retry_after(res.headers),
+			retry_after = stream_http.parse_retry_after(res.headers),
 			details = "HLTB auth HTTP " .. tostring(res.status),
 		}
 	end
@@ -230,7 +220,7 @@ local function search_once(query, force_auth)
 
 	local headers = {
 		["Content-Type"] = "application/json",
-		["Origin"] = "https://howlongtobeat.com",
+		["Origin"] = BASE_ORIGIN,
 		["Referer"] = BASE_URL,
 		["User-Agent"] = USER_AGENT,
 		["x-auth-token"] = auth.token,
@@ -255,7 +245,7 @@ local function search_once(query, force_auth)
 	if res.status ~= 200 then
 		return nil, {
 			status = res.status,
-			retry_after = parse_retry_after(res.headers),
+			retry_after = stream_http.parse_retry_after(res.headers),
 			details = "HLTB search HTTP " .. tostring(res.status),
 		}
 	end
@@ -270,30 +260,34 @@ end
 
 local function search_with_recovery(query)
 	local items, err = search_once(query, false)
-	if not err then
-		return items, nil
+	if err and err.status == 403 then
+		cached_auth = nil
+		auth_expires_at = 0
+		items, err = search_once(query, true)
+	elseif err and err.status == 404 then
+		invalidate_discovery()
+		items, err = search_once(query, true)
 	end
 
 	-- Never blind-retry on rate limits; let QueueService honor Retry-After.
-	if err.status == 429 or err.status == 503 then
+	if err and (err.status == 429 or err.status == 503) then
 		local wait_secs = err.retry_after or DEFAULT_RATE_LIMIT_SECONDS
 		cooldown_until = os.time() + wait_secs
 		err.retry_after = wait_secs
-		return nil, err
 	end
 
-	if err.status == 403 then
-		cached_auth = nil
-		auth_expires_at = 0
-		return search_once(query, true)
-	end
+	return items, err
+end
 
-	if err.status == 404 then
-		invalidate_discovery()
-		return search_once(query, true)
-	end
-
-	return nil, err
+local function fail_result(err)
+	logger:warn("[HLTB-Direct] " .. tostring(err.details))
+	return {
+		data = nil,
+		error = true,
+		status = err.status or 0,
+		retry_after = err.retry_after,
+		details = err.details,
+	}
 end
 
 local function seconds_to_minutes(seconds)
@@ -353,14 +347,7 @@ function M.fetch_by_name(display_name)
 
 	local items, err = search_with_recovery(query)
 	if err then
-		logger:warn("[HLTB-Direct] " .. tostring(err.details))
-		return {
-			data = nil,
-			error = true,
-			status = err.status or 0,
-			retry_after = err.retry_after,
-			details = err.details,
-		}
+		return fail_result(err)
 	end
 
 	local best_item, best_dist = matcher.pick_best(query, items)
@@ -375,14 +362,7 @@ function M.fetch_by_name(display_name)
 		local retry_items, retry_err = search_with_recovery(simplified)
 		if retry_err then
 			if retry_err.status == 429 or retry_err.status == 503 then
-				logger:warn("[HLTB-Direct] " .. tostring(retry_err.details))
-				return {
-					data = nil,
-					error = true,
-					status = retry_err.status,
-					retry_after = retry_err.retry_after,
-					details = retry_err.details,
-				}
+				return fail_result(retry_err)
 			end
 		else
 			local retry_item, retry_dist = matcher.pick_best(simplified, retry_items)

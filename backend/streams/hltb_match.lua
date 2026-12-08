@@ -1,9 +1,9 @@
 local M = {}
 
-M.RETRY_DISTANCE_RATIO = 0.2
-M.RETRY_DISTANCE_MIN = 5
-M.MIN_SIMILARITY = 0.65
-M.MIN_SUBSTRING_RATIO = 0.6
+local RETRY_DISTANCE_RATIO = 0.2
+local RETRY_DISTANCE_MIN = 5
+local MIN_SIMILARITY = 0.65
+local MIN_SUBSTRING_RATIO = 0.6
 
 local SUFFIX_PATTERNS = {
 	"%s+%d+[snrt][tdh]%s+[Aa]nniversary%s+[Ee]dition$",
@@ -100,9 +100,7 @@ function M.simplify(name)
 	return name:match("^%s*(.-)%s*$") or ""
 end
 
---- Computes the Levenshtein edit distance between two strings.
---- Consumes two strings and returns a non-negative integer edit count.
-function M.levenshtein(s1, s2)
+local function levenshtein(s1, s2)
 	local len1, len2 = #s1, #s2
 	if len1 == 0 then
 		return len2
@@ -132,7 +130,7 @@ end
 --- Determines whether a match's edit distance is poor enough to warrant retrying with a simplified title.
 --- Consumes the best edit distance and query length, returning a boolean.
 function M.should_retry_simplified(distance, query_len)
-	local threshold = math.max(M.RETRY_DISTANCE_MIN, math.floor(query_len * M.RETRY_DISTANCE_RATIO))
+	local threshold = math.max(RETRY_DISTANCE_MIN, math.floor(query_len * RETRY_DISTANCE_RATIO))
 	return distance > threshold
 end
 
@@ -162,12 +160,12 @@ function M.is_acceptable_match(query, candidate, distance)
 	-- Allow multi-word franchise-prefixed titles (e.g. "Ghost Recon Breakpoint" in "Tom Clancy's Ghost Recon Breakpoint")
 	-- while rejecting single generic words (e.g. "Discord" in "Discord Times").
 	local ratio = #shorter / #longer
-	if ratio >= M.MIN_SUBSTRING_RATIO and shorter:find(" ", 1, true) and is_word_aligned_substring(shorter, longer) then
+	if ratio >= MIN_SUBSTRING_RATIO and shorter:find(" ", 1, true) and is_word_aligned_substring(shorter, longer) then
 		return true
 	end
 
 	local similarity = 1 - (distance / #longer)
-	return similarity >= M.MIN_SIMILARITY
+	return similarity >= MIN_SIMILARITY
 end
 
 --- Selects the best candidate from an HLTB search result list for a given query title.
@@ -189,7 +187,7 @@ function M.pick_best(query, items)
 				return item, 0
 			end
 
-			local dist = M.levenshtein(norm_query, norm_name)
+			local dist = levenshtein(norm_query, norm_name)
 			local count = type(item.comp_all_count) == "number" and item.comp_all_count or 0
 			if dist < best_dist or (dist == best_dist and count > best_count) then
 				best_item = item
