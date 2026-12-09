@@ -11,8 +11,17 @@ const TMP_OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'sortium-fe-test-'));
 const NOW = Math.floor(Date.now() / 1000);
 
 let savedDiskSettings = {
-	enabledStreams: { steam: true, hltb: true, sh: true },
-	enabledMetrics: { steam_1: true, steam_5: true, hltb_main: true, sh_median: true },
+	enabledStreams: { steam: true, hltb: true, sh: true, calc: false },
+	enabledMetrics: {
+		steam_1: true,
+		steam_5: true,
+		hltb_main: true,
+		sh_median: true,
+		calc_story_remaining: true,
+		calc_story_progress: true,
+		calc_points_per_hour: true,
+		calc_achievements_per_hour: true,
+	},
 	sortDirection: '',
 	lastUsedMetric: '',
 	perCollectionSort: false,
@@ -64,6 +73,21 @@ const rpcHandlers = {
 					native: false,
 					supportsNonSteam: false,
 					metrics: [{ id: 'sh_median', name: 'Median Time', type: 'time', defaultDir: 'desc' }],
+				},
+				{
+					id: 'calc',
+					name: 'Arithmetic (Experimental)',
+					tag: 'CALC',
+					native: false,
+					derived: true,
+					defaultEnabled: false,
+					supportsNonSteam: false,
+					metrics: [
+						{ id: 'calc_story_remaining', name: 'Main Story Remaining', type: 'time', defaultDir: 'asc', sourceStream: 'hltb' },
+						{ id: 'calc_story_progress', name: 'Est. Story Progress', type: 'rating', defaultDir: 'desc', sourceStream: 'hltb' },
+						{ id: 'calc_points_per_hour', name: 'Hunter Points / Hour', type: 'rate', defaultDir: 'desc', sourceStream: 'sh' },
+						{ id: 'calc_achievements_per_hour', name: 'Achievements / Hour', type: 'rate_count', defaultDir: 'desc', sourceStream: 'sh' },
+					],
 				},
 			],
 		}),
@@ -235,10 +259,10 @@ before(async () => {
 
 	global.appStore = {
 		m_mapApps: new Map([
-			[440, { appid: 440, app_type: 1, sort_as: 'tf2', display_name: 'Team Fortress 2' }],
-			[620, { appid: 620, app_type: 1, sort_as: 'portal 2', display_name: 'Portal 2' }],
-			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game', display_name: 'Alan Wake Remastered' }],
-			[999999, { appid: 999999, app_type: 0x40000001, sort_as: 'shortcut bitmask', display_name: 'Ghost Recon Breakpoint' }],
+			[440, { appid: 440, app_type: 1, sort_as: 'tf2', display_name: 'Team Fortress 2', minutes_playtime_forever: 60 }],
+			[620, { appid: 620, app_type: 1, sort_as: 'portal 2', display_name: 'Portal 2', minutes_playtime_forever: 420 }],
+			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game', display_name: 'Alan Wake Remastered', minutes_playtime_forever: 0 }],
+			[999999, { appid: 999999, app_type: 0x40000001, sort_as: 'shortcut bitmask', display_name: 'Ghost Recon Breakpoint', minutes_playtime_forever: 0 }],
 		]),
 		GetAppOverviewByAppID: (id) => global.appStore.m_mapApps.get(id),
 	};
@@ -286,6 +310,59 @@ describe('sorting utilities', () => {
 		assert.equal(sortingMod.formatMetricValue(null, 'hltb_main', 'ERROR_CACHE', 'badge'), 'No data');
 		assert.equal(sortingMod.formatMetricValue(600, 'hltb_main', 'CACHED', 'section'), 'Over 10 Hours');
 		assert.equal(sortingMod.formatMetricValue(120, 'hltb_main', 'CACHED', 'section'), 'Over 1 Hour');
+		assert.equal(sortingMod.formatMetricValue(300, 'calc_points_per_hour', 'CACHED', 'badge'), '300 pts/hr');
+		assert.equal(sortingMod.formatMetricValue(300, 'calc_points_per_hour', 'CACHED', 'section'), 'Over 250 pts/hr');
+		assert.equal(sortingMod.formatMetricValue(6.25, 'calc_achievements_per_hour', 'CACHED', 'badge'), '6.3 ach/hr');
+		assert.equal(sortingMod.formatMetricValue(6.25, 'calc_achievements_per_hour', 'CACHED', 'section'), 'Over 5 ach/hr');
+	});
+
+	test('keeps opt-in arithmetic stream disabled by default and computes derived metrics accurately', async () => {
+		const baseOpts = [{ label: 'Alphabetical', data: 1 }];
+		assert.equal(
+			sortingMod.filterNativeSortOptions(baseOpts).some((opt) => String(opt.data).startsWith('calc_')),
+			false,
+		);
+
+		assert.equal(sortingMod.resolveSourceStreamId('calc_story_remaining'), 'hltb');
+		assert.equal(sortingMod.resolveSourceStreamId('calc_points_per_hour'), 'sh');
+
+		// 440: story 120m - playtime 60m = 60m remaining (50%); 620: story 600m - playtime 420m = 180m remaining (70%).
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 120 }, 440), 60);
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 600 }, 620), 180);
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 100 }, 620), 0);
+		assert.equal(sortingMod.getMetricValue('calc_story_progress', { story: 600 }, 620), 70);
+		assert.equal(sortingMod.getMetricValue('calc_story_progress', { story: 100 }, 620), 100);
+		assert.equal(sortingMod.getMetricValue('calc_points_per_hour', { points: 1200, median: 240 }), 300);
+		assert.equal(sortingMod.getMetricValue('calc_achievements_per_hour', { achievements: 40, median: 240 }), 10);
+		assert.equal(sortingMod.getMetricValue('calc_points_per_hour', { points: 1200, median: 0 }), null);
+
+		const sortedRemaining = sortingMod.sortApps(
+			[
+				{ appid: 620, sort_as: 'portal 2' },
+				{ appid: 440, sort_as: 'tf2' },
+			],
+			'calc_story_remaining',
+			(id) => cachedDiskData[String(id)]?.data ?? null,
+			'asc',
+		);
+		assert.deepEqual(sortedRemaining.map((x) => x.appid), [440, 620]);
+
+		// Enabling calc exposes its options in the sorting dropdown.
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			enabledStreams: { ...settingsMod.getSettings().enabledStreams, calc: true },
+		});
+		try {
+			assert.equal(
+				sortingMod.filterNativeSortOptions(baseOpts).some((opt) => opt.data === 'calc_story_remaining'),
+				true,
+			);
+		} finally {
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enabledStreams: { ...settingsMod.getSettings().enabledStreams, calc: false },
+			});
+		}
 	});
 });
 
@@ -446,6 +523,16 @@ describe('native Steam injectors', () => {
 		});
 		assert.equal(customBadge.props.children.length, 3);
 		assert.equal(customBadge.props.children[1].props.children, '10.0 hrs');
+
+		// Derived calc metric routes through its sourceStream (hltb) and subtracts playtime (600 - 420 = 180m = 3.0 hrs).
+		const derivedBadge = MockCapsuleMemo.type({
+			context: 1,
+			app: { appid: 620 },
+			_sortiumMetric: 'calc_story_remaining',
+			bShowFriendsAsIcons: true,
+		});
+		assert.equal(derivedBadge.props.children.length, 3);
+		assert.equal(derivedBadge.props.children[1].props.children, '3.0 hrs');
 
 		const nativeBadge = MockCapsuleMemo.type({
 			context: 1,

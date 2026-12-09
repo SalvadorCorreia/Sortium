@@ -62,7 +62,12 @@ export default function SettingsMenu() {
 
 	const enabledFetchableIds = settings
 		? streams
-				.filter((stream) => !stream.native && settings.enabledStreams[stream.id] !== false)
+				.filter(
+					(stream) =>
+						!stream.native &&
+						!stream.derived &&
+						(settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false),
+				)
 				.map((stream) => stream.id)
 		: [];
 	const enabledFetchableKey = enabledFetchableIds.join(',');
@@ -161,12 +166,13 @@ export default function SettingsMenu() {
 				</DialogBodyText>
 
 				{streams.map((stream) => {
-					const isStreamEnabled = settings.enabledStreams[stream.id] !== false;
+					const isStreamEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
 
 					return (
 						<div key={stream.id} style={{ marginBottom: '24px' }}>
 							<Field
 								label={stream.name}
+								description={stream.description}
 								bottomSeparator={isStreamEnabled ? 'none' : 'standard'}
 							>
 								<Toggle

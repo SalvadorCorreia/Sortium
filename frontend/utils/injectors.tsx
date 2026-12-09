@@ -2,7 +2,7 @@ import React from 'react';
 import { afterPatch, findModule, findModuleExport, replacePatch, type Patch } from '@steambrew/client';
 import { SortiumDirectionToggle } from '../ui/SortiumDirectionToggle';
 import { SortiumStreamStatus } from '../ui/SortiumStreamStatus';
-import { filterNativeSortOptions, formatMetricValue, getMetricValue, sortApps } from './sorting';
+import { filterNativeSortOptions, formatMetricValue, getMetricValue, resolveSourceStreamId, sortApps } from './sorting';
 import { getAvailableStreams, getSettings, saveSettings, subscribeSettings } from '../services/settings';
 import { queueService } from '../services/queue';
 import { logger } from '../services/logger';
@@ -251,7 +251,7 @@ function syncShowcaseGridElements(
 	let orderedWrappers = appWrappers;
 	let didReorder = false;
 	if (activeMetric) {
-		const streamId = activeMetric.split('_')[0] || 'hltb';
+		const streamId = resolveSourceStreamId(activeMetric);
 		setTimeout(() => queueService.enqueue(appIds, streamId), 0);
 
 		orderedWrappers = sortApps(
@@ -304,7 +304,7 @@ function syncCollectionGridSections(
 	}
 
 	if (activeMetric) {
-		const streamId = activeMetric.split('_')[0] || 'hltb';
+		const streamId = resolveSourceStreamId(activeMetric);
 		if (appIds.length > 0) {
 			// Defer queue enqueue out of React's render phase to prevent synchronous listener re-entrancy.
 			setTimeout(() => queueService.enqueue(appIds, streamId), 0);
@@ -329,7 +329,7 @@ function syncCollectionGridSections(
 
 		for (const item of sortedItems) {
 			const appId = item?.m_overview?.appid;
-			const value = getMetricValue(activeMetric, queueService.getCachedData(streamId, appId));
+			const value = getMetricValue(activeMetric, queueService.getCachedData(streamId, appId), appId);
 			const sectionName = formatMetricValue(
 				value,
 				activeMetric,
@@ -569,7 +569,7 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	);
 
 	if (activeMetric) {
-		const streamId = activeMetric.split('_')[0] || 'hltb';
+		const streamId = resolveSourceStreamId(activeMetric);
 		const resolvedCount = collectionAppIds.filter((id) => queueService.hasCacheEntry(streamId, id)).length;
 
 		vdom.props.children.push(
@@ -647,9 +647,9 @@ export function injectNativeSortingDropdown() {
 						return vdom;
 					}
 
-					const streamId = activeMetric.split('_')[0] || 'hltb';
+					const streamId = resolveSourceStreamId(activeMetric);
 					const appId = props.app.appid;
-					const value = getMetricValue(activeMetric, queueService.getCachedData(streamId, appId));
+					const value = getMetricValue(activeMetric, queueService.getCachedData(streamId, appId), appId);
 					const metricText = formatMetricValue(value, activeMetric, queueService.getEntryState(streamId, appId));
 
 					vdom.props.children.splice(1, 0, <div className={cachedSubscriptClass}>{metricText}</div>);

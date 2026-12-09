@@ -31,7 +31,8 @@ export function filterNativeSortOptions(rgOptions: any[]): any[] {
 	}
 
 	for (const stream of streams) {
-		if (stream.native || settings.enabledStreams[stream.id] === false) continue;
+		const isEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+		if (stream.native || !isEnabled) continue;
 		const tag = stream.tag || stream.name;
 		for (const metric of stream.metrics) {
 			if (settings.enabledMetrics[metric.id] !== false) {
@@ -47,10 +48,56 @@ export function filterNativeSortOptions(rgOptions: any[]): any[] {
 	return combined.length > 0 ? combined : [rgOptions[0]];
 }
 
+/**
+ * Resolves the underlying cache/queue stream ID backing a metric (handles derived metrics with sourceStream).
+ * Consumes a metric ID and returns the stream ID whose cached records feed that metric.
+ */
+export function resolveSourceStreamId(metricId: string): string {
+	for (const stream of getAvailableStreams()) {
+		const metric = stream.metrics.find((m) => m.id === metricId);
+		if (metric) {
+			return metric.sourceStream || stream.id;
+		}
+	}
+	return metricId.split('_')[0] || 'hltb';
+}
+
 const HLTB_KEY_MAP: Record<string, string> = {
 	hltb_main: 'story',
 	hltb_main_extra: 'extras',
 	hltb_completionist: 'complete',
+};
+
+function getAppPlaytimeMinutes(appId?: number): number {
+	if (typeof appId !== 'number' || typeof appStore === 'undefined') return 0;
+	const overview = appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId);
+	const mins = overview?.minutes_playtime_forever;
+	return typeof mins === 'number' && mins > 0 ? mins : 0;
+}
+
+const DERIVED_METRIC_COMPUTERS: Record<string, (data: any, appId?: number) => number | null> = {
+	calc_story_remaining: (data, appId) => {
+		if (typeof data?.story !== 'number' || data.story <= 0) return null;
+		return Math.max(0, data.story - getAppPlaytimeMinutes(appId));
+	},
+	calc_complete_remaining: (data, appId) => {
+		if (typeof data?.complete !== 'number' || data.complete <= 0) return null;
+		return Math.max(0, data.complete - getAppPlaytimeMinutes(appId));
+	},
+	calc_story_progress: (data, appId) => {
+		if (typeof data?.story !== 'number' || data.story <= 0) return null;
+		return Math.min(100, (getAppPlaytimeMinutes(appId) / data.story) * 100);
+	},
+	calc_points_per_hour: (data) => {
+		if (typeof data?.points !== 'number' || data.points <= 0) return null;
+		if (typeof data?.median !== 'number' || data.median <= 0) return null;
+		return data.points / (data.median / 60);
+	},
+	calc_achievements_per_hour: (data) => {
+		if (typeof data?.achievements !== 'number' || data.achievements <= 0) return null;
+		if (typeof data?.median !== 'number' || data.median <= 0) return null;
+		return data.achievements / (data.median / 60);
+	},
 };
 
 const SECTION_THRESHOLDS: Record<string, [number, string][]> = {
@@ -77,6 +124,20 @@ const SECTION_THRESHOLDS: Record<string, [number, string][]> = {
 		[1, 'Less Than 20 Achievements'],
 		[-Infinity, 'No Achievements'],
 	],
+	rate: [
+		[500, 'Over 500 pts/hr'],
+		[250, 'Over 250 pts/hr'],
+		[100, 'Over 100 pts/hr'],
+		[50, 'Over 50 pts/hr'],
+		[-Infinity, 'Under 50 pts/hr'],
+	],
+	rate_count: [
+		[10, 'Over 10 ach/hr'],
+		[5, 'Over 5 ach/hr'],
+		[2, 'Over 2 ach/hr'],
+		[1, 'Over 1 ach/hr'],
+		[-Infinity, 'Under 1 ach/hr'],
+	],
 	time: [
 		[6000, 'Over 100 Hours'],
 		[3600, 'Over 60 Hours'],
@@ -89,11 +150,17 @@ const SECTION_THRESHOLDS: Record<string, [number, string][]> = {
 };
 
 /**
- * Resolves a specific metric value from a raw cache data object.
- * Returns the numeric value if found, handling stream prefix stripping and key aliases, or null if missing.
+ * Resolves a specific metric value from a raw cache data object (and optional AppID for derived metrics).
+ * Returns the numeric value if found or computed, or null if missing.
  */
-export function getMetricValue(metric: string, data: any): number | null {
+export function getMetricValue(metric: string, data: any, appId?: number): number | null {
 	if (!data) return null;
+
+	const derivedComputer = DERIVED_METRIC_COMPUTERS[metric];
+	if (derivedComputer) {
+		return derivedComputer(data, appId);
+	}
+
 	if (data[metric] != null) return data[metric];
 
 	const aliasKey = HLTB_KEY_MAP[metric];
@@ -120,7 +187,7 @@ export function sortApps<
 	const getSortValue = (item: T) => {
 		const appId = typeof item === 'number' ? item : (item.appid ?? item.m_overview?.appid ?? 0);
 		const data = dataResolver(appId);
-		const value = getMetricValue(metricId, data);
+		const value = getMetricValue(metricId, data, appId);
 		if (value === null || value === undefined) {
 			return direction === 'asc' ? Infinity : -Infinity;
 		}
@@ -178,6 +245,10 @@ export function formatMetricValue(
 			return `${Math.round(value!).toLocaleString()} points`;
 		case 'count':
 			return `${Math.round(value!).toLocaleString()} achievements`;
+		case 'rate':
+			return `${Math.round(value!).toLocaleString()} pts/hr`;
+		case 'rate_count':
+			return `${value!.toFixed(1)} ach/hr`;
 		case 'time':
 		default:
 			return value! < 120 ? `${Math.round(value!)} mins` : `${(value! / 60).toFixed(1)} hrs`;

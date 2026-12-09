@@ -8,8 +8,9 @@ import { logger, setLoggingEnabled } from './logger';
 export interface Metric {
 	id: string;
 	name: string;
-	type: 'time' | 'rating' | 'score' | 'count' | 'native';
+	type: 'time' | 'rating' | 'score' | 'count' | 'rate' | 'rate_count' | 'native';
 	defaultDir: 'asc' | 'desc';
+	sourceStream?: string;
 }
 
 /**
@@ -20,8 +21,11 @@ export interface DataStream {
 	id: string;
 	name: string;
 	tag: string;
+	description?: string;
 	delay?: number;
 	native?: boolean;
+	derived?: boolean;
+	defaultEnabled?: boolean;
 	supportsNonSteam?: boolean;
 	metrics: Metric[];
 }

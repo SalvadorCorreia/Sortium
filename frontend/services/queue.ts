@@ -111,7 +111,7 @@ class QueueService {
 
 	private isFetchableStream(streamId: string): boolean {
 		const stream = getAvailableStreams().find((s) => s.id === streamId);
-		return !stream?.native;
+		return !stream?.native && !stream?.derived;
 	}
 
 	private supportsNonSteam(streamId: string): boolean {
