@@ -23,7 +23,7 @@ M.DEFAULTS = {
 }
 
 for _, stream in ipairs(registry) do
-	M.DEFAULTS.enabledStreams[stream.id] = true
+	M.DEFAULTS.enabledStreams[stream.id] = stream.defaultEnabled ~= false
 	for _, metric in ipairs(stream.metrics) do
 		M.DEFAULTS.enabledMetrics[metric.id] = true
 	end
