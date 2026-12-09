@@ -60,16 +60,25 @@ export default function SettingsMenu() {
 		};
 	}, []);
 
-	const enabledFetchableIds = settings
-		? streams
-				.filter(
-					(stream) =>
-						!stream.native &&
-						!stream.derived &&
-						(settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false),
-				)
-				.map((stream) => stream.id)
-		: [];
+	const enabledFetchableIds = (() => {
+		if (!settings) return [];
+		const ids = new Set<string>();
+		for (const stream of streams) {
+			const isEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+			if (!isEnabled || stream.native) continue;
+			if (!stream.derived) {
+				ids.add(stream.id);
+				continue;
+			}
+			// Sync underlying source streams needed by enabled derived metrics even if the raw stream is hidden.
+			for (const metric of stream.metrics) {
+				if (metric.sourceStream && settings.enabledMetrics[metric.id] !== false) {
+					ids.add(metric.sourceStream);
+				}
+			}
+		}
+		return Array.from(ids);
+	})();
 	const enabledFetchableKey = enabledFetchableIds.join(',');
 
 	useEffect(() => {
