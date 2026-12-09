@@ -88,12 +88,19 @@ local ok, err = pcall(function()
 		assert(initial.success)
 		assert(initial.data.sortDirection == "")
 		assert(initial.data.lastUsedMetric == "")
+		assert(initial.data.perCollectionSort == false)
+		assert(type(initial.data.collectionSortStates) == "table")
 
 		local saved = json.decode(SaveSettings(json.encode({
 			enabledStreams = { steam = true, hltb = true, sh = false },
 			enabledMetrics = initial.data.enabledMetrics,
 			sortDirection = "desc",
 			lastUsedMetric = "hltb_main",
+			perCollectionSort = true,
+			collectionSortStates = {
+				["uc-backlog"] = { metric = "hltb_main", sortDirection = "asc" },
+				["type-games"] = { metric = "", sortDirection = "desc", nativeSortBy = 5 },
+			},
 			showcaseSortStates = { ["1"] = { metric = "hltb_main", sortDirection = "asc" } },
 			softCacheDays = 15,
 			hardCacheDays = 60,
@@ -104,6 +111,9 @@ local ok, err = pcall(function()
 		local reloaded = json.decode(GetSettings())
 		assert(reloaded.data.sortDirection == "desc")
 		assert(reloaded.data.lastUsedMetric == "hltb_main")
+		assert(reloaded.data.perCollectionSort == true)
+		assert(reloaded.data.collectionSortStates["uc-backlog"].metric == "hltb_main")
+		assert(reloaded.data.collectionSortStates["type-games"].nativeSortBy == 5)
 		assert(reloaded.data.showcaseSortStates["1"].sortDirection == "asc")
 		assert(settings.merge_defaults({ sortDirection = "asc" }).sortDirection == "asc")
 	end)
