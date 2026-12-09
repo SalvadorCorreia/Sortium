@@ -15,13 +15,20 @@ let cachedIconButtonClass: string | undefined;
 const activePatches: Patch[] = [];
 const patchedSortingDropdownInstances = new Set<any>();
 const autoClearedMetrics = new Set<string>();
+let activeCollectionMetric = '';
 let unsubscribeNativeDropdownSettings: (() => void) | null = null;
 let unsubscribeNativeQueueUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function hasAnyActiveCustomMetric(): boolean {
 	const settings = getSettings();
-	if (settings.lastUsedMetric) return true;
+	if (!settings.perCollectionSort && settings.lastUsedMetric) return true;
+	if (
+		settings.perCollectionSort &&
+		Object.values(settings.collectionSortStates || {}).some((state) => Boolean(state?.metric))
+	) {
+		return true;
+	}
 	return Object.values(settings.showcaseSortStates || {}).some((state) => Boolean(state?.metric));
 }
 
@@ -98,11 +105,22 @@ function forceUpdateNativeCollectionViews(): void {
 }
 
 type SortingTarget =
-	| { type: 'collection'; zeFiber: any }
+	| { type: 'collection'; zeFiber: any; collectionId: string | null }
 	| { type: 'showcase'; showcaseKey: string; showcase: any; childElements: any[] | null };
 
 function isFreshSortArray(arr: any): boolean {
 	return Array.isArray(arr) && typeof (arr as any)._sortiumStateKey === 'undefined';
+}
+
+function findCollectionId(startFiber: any): string | null {
+	let curr = startFiber;
+	for (let depth = 0; curr && depth < 12; depth++, curr = curr.return) {
+		const id = curr.pendingProps?.strCollectionId ?? curr.memoizedProps?.strCollectionId;
+		if (typeof id === 'string' && id.length > 0) {
+			return id;
+		}
+	}
+	return null;
 }
 
 function extractShowcaseChildElements(siblingFiber: any): any[] | null {
@@ -120,6 +138,7 @@ function extractShowcaseChildElements(siblingFiber: any): any[] | null {
 function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 	let curr = dropdownInstance?._reactInternals?.return || dropdownInstance?._reactInternalFiber?.return;
 	let fallbackGridFiber: any = null;
+	let fallbackGridParent: any = null;
 	let fallbackShowcaseTarget: SortingTarget | null = null;
 
 	for (let depth = 0; curr && depth < 10; depth++, curr = curr.return) {
@@ -128,12 +147,22 @@ function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 		const sectionsB =
 			curr.alternate?.sibling?.pendingProps?.childSections ?? curr.alternate?.sibling?.memoizedProps?.childSections;
 		if (Array.isArray(sectionsA)) {
-			if (isFreshSortArray(sectionsA)) return { type: 'collection', zeFiber: curr.sibling };
-			fallbackGridFiber = fallbackGridFiber || curr.sibling;
+			if (isFreshSortArray(sectionsA)) {
+				return { type: 'collection', zeFiber: curr.sibling, collectionId: findCollectionId(curr) };
+			}
+			if (!fallbackGridFiber) {
+				fallbackGridFiber = curr.sibling;
+				fallbackGridParent = curr;
+			}
 		}
 		if (Array.isArray(sectionsB)) {
-			if (isFreshSortArray(sectionsB)) return { type: 'collection', zeFiber: curr.alternate.sibling };
-			fallbackGridFiber = fallbackGridFiber || curr.alternate.sibling;
+			if (isFreshSortArray(sectionsB)) {
+				return { type: 'collection', zeFiber: curr.alternate.sibling, collectionId: findCollectionId(curr) };
+			}
+			if (!fallbackGridFiber) {
+				fallbackGridFiber = curr.alternate.sibling;
+				fallbackGridParent = curr;
+			}
 		}
 
 		// Check for Library Home Showcase header (W0) paired with a showcase grid sibling (childElements).
@@ -158,7 +187,9 @@ function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 		}
 	}
 
-	if (fallbackGridFiber) return { type: 'collection', zeFiber: fallbackGridFiber };
+	if (fallbackGridFiber) {
+		return { type: 'collection', zeFiber: fallbackGridFiber, collectionId: findCollectionId(fallbackGridParent) };
+	}
 	return fallbackShowcaseTarget;
 }
 
@@ -346,6 +377,7 @@ function persistSortState(
 	target: SortingTarget,
 	nextMetric: string | undefined,
 	nextDirection: 'asc' | 'desc' | '',
+	nextNativeSortBy?: number,
 ): void {
 	const current = getSettings();
 	if (target.type === 'showcase') {
@@ -363,6 +395,24 @@ function persistSortState(
 		return;
 	}
 
+	if (current.perCollectionSort && target.collectionId) {
+		const prev = current.collectionSortStates?.[target.collectionId];
+		const resolvedMetric = nextMetric ?? prev?.metric ?? '';
+		const resolvedNative = resolvedMetric ? undefined : (nextNativeSortBy ?? prev?.nativeSortBy);
+		void saveSettings({
+			...current,
+			collectionSortStates: {
+				...(current.collectionSortStates || {}),
+				[target.collectionId]: {
+					metric: resolvedMetric,
+					sortDirection: nextDirection,
+					...(resolvedNative !== undefined ? { nativeSortBy: resolvedNative } : {}),
+				},
+			},
+		});
+		return;
+	}
+
 	void saveSettings({
 		...current,
 		...(nextMetric !== undefined ? { lastUsedMetric: nextMetric } : {}),
@@ -370,10 +420,44 @@ function persistSortState(
 	});
 }
 
+function resolveTargetState(target: SortingTarget) {
+	const settings = getSettings();
+	if (target.type === 'showcase') {
+		const saved = settings.showcaseSortStates?.[target.showcaseKey];
+		return {
+			targetKey: target.showcaseKey,
+			activeMetric: saved?.metric || '',
+			persistedDirection: saved?.sortDirection || ('' as const),
+			savedNativeSortBy: undefined as number | undefined,
+			usePerCollection: false,
+		};
+	}
+
+	if (settings.perCollectionSort && target.collectionId) {
+		const saved = settings.collectionSortStates?.[target.collectionId];
+		return {
+			targetKey: `collection:${target.collectionId}`,
+			activeMetric: saved?.metric || '',
+			persistedDirection: saved?.sortDirection || ('' as const),
+			savedNativeSortBy: saved?.nativeSortBy,
+			usePerCollection: true,
+		};
+	}
+
+	return {
+		targetKey: 'collection',
+		activeMetric: settings.lastUsedMetric,
+		persistedDirection: settings.sortDirection,
+		savedNativeSortBy: undefined as number | undefined,
+		usePerCollection: false,
+	};
+}
+
 function resolveCapsuleMetric(props: any): string {
 	if (typeof props?._sortiumMetric === 'string') return props._sortiumMetric;
 	if (props?.bShowFriendsAsIcons) return '';
-	return getSettings().lastUsedMetric;
+	const settings = getSettings();
+	return settings.perCollectionSort ? activeCollectionMetric : settings.lastUsedMetric;
 }
 
 function transformSortingDropdownVdom(instance: any, vdom: any): any {
@@ -390,12 +474,10 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	const origOnChange = dropdownEl.props._sortiumOrigOnChange || dropdownEl.props.onChange;
 	const filteredOptions = filterNativeSortOptions(fullOptions);
 
-	const settings = getSettings();
 	const isShowcase = target.type === 'showcase';
-	const showcaseState = isShowcase ? settings.showcaseSortStates?.[target.showcaseKey] : undefined;
-
-	const targetKey = isShowcase ? target.showcaseKey : 'collection';
-	let activeMetric = isShowcase ? showcaseState?.metric || '' : settings.lastUsedMetric;
+	const targetState = resolveTargetState(target);
+	const { targetKey, persistedDirection, savedNativeSortBy, usePerCollection } = targetState;
+	let activeMetric = targetState.activeMetric;
 	let metricWasCleared = false;
 	if (activeMetric && getAvailableStreams().length > 0 && !filteredOptions.some((opt) => opt.data === activeMetric)) {
 		const staleKey = `${targetKey}:${activeMetric}`;
@@ -408,7 +490,19 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		}
 	}
 
-	const desiredSelection = activeMetric || dropdownEl.props.selectedOption;
+	if (!isShowcase) {
+		activeCollectionMetric = activeMetric;
+	}
+
+	const restoredNativeSortBy =
+		usePerCollection &&
+		!activeMetric &&
+		typeof savedNativeSortBy === 'number' &&
+		filteredOptions.some((opt) => opt.data === savedNativeSortBy)
+			? savedNativeSortBy
+			: undefined;
+
+	const desiredSelection = activeMetric || restoredNativeSortBy || dropdownEl.props.selectedOption;
 	const resolvedOption =
 		filteredOptions.find((opt) => opt.data === desiredSelection) || filteredOptions[0];
 	const resolvedSelection = resolvedOption?.data;
@@ -419,17 +513,26 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 
 	const defaultDirection: 'asc' | 'desc' =
 		resolvedOption?.defaultDir || (resolvedSelection === 1 ? 'asc' : 'desc');
-	const persistedDirection = isShowcase ? showcaseState?.sortDirection : settings.sortDirection;
 	const activeSortDirection: 'asc' | 'desc' = (!metricWasCleared && persistedDirection) || defaultDirection;
+
+	const needsNativeRestore =
+		restoredNativeSortBy !== undefined &&
+		dropdownEl.props.selectedOption !== restoredNativeSortBy &&
+		typeof origOnChange === 'function';
 
 	if (activeMetric && dropdownEl.props.selectedOption !== 1 && typeof origOnChange === 'function') {
 		setTimeout(() => origOnChange({ data: 1 }), 0);
+	} else if (needsNativeRestore) {
+		// Restore this collection's native Steam eSortBy when navigating back from a custom-sorted collection.
+		setTimeout(() => origOnChange({ data: restoredNativeSortBy }), 0);
 	}
 
-	const collectionAppIds =
-		target.type === 'collection'
-			? syncCollectionGridSections(target.zeFiber, activeMetric, activeSortDirection, nativeSortBy)
-			: syncShowcaseGridElements(target.childElements, activeMetric, activeSortDirection, nativeSortBy);
+	let collectionAppIds: number[] = [];
+	if (target.type === 'showcase') {
+		collectionAppIds = syncShowcaseGridElements(target.childElements, activeMetric, activeSortDirection, nativeSortBy);
+	} else if (!needsNativeRestore) {
+		collectionAppIds = syncCollectionGridSections(target.zeFiber, activeMetric, activeSortDirection, nativeSortBy);
+	}
 
 	dropdownEl.props._sortiumFullOptions = fullOptions;
 	dropdownEl.props._sortiumOrigOnChange = origOnChange;
@@ -439,10 +542,11 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		const isCustom = typeof option?.data === 'string';
 		const nextMetric = isCustom ? option.data : '';
 		const nextDirection = option?.defaultDir || (option?.data === 1 ? 'asc' : 'desc');
+		const nextNativeSortBy = !isCustom && typeof option?.data === 'number' ? option.data : undefined;
 		if (nextMetric) {
 			autoClearedMetrics.delete(`${targetKey}:${nextMetric}`);
 		}
-		persistSortState(target, nextMetric, nextDirection);
+		persistSortState(target, nextMetric, nextDirection, nextNativeSortBy);
 
 		if (typeof origOnChange === 'function') {
 			origOnChange(isCustom ? { ...option, data: 1 } : option, ...args);
@@ -457,7 +561,9 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 			className={cachedIconButtonClass}
 			onToggle={() => {
 				const nextDirection = activeSortDirection === 'asc' ? 'desc' : 'asc';
-				persistSortState(target, isShowcase ? activeMetric : undefined, nextDirection);
+				const keepMetric = isShowcase || usePerCollection ? activeMetric : undefined;
+				const keepNative = usePerCollection && !activeMetric ? nativeSortBy : undefined;
+				persistSortState(target, keepMetric, nextDirection, keepNative);
 			}}
 		/>,
 	);
@@ -598,6 +704,7 @@ export function cleanupInjectors() {
 		}
 		patchedSortingDropdownInstances.clear();
 		autoClearedMetrics.clear();
+		activeCollectionMetric = '';
 	} catch (err) {
 		logger.warn('Failed to restore native dropdown patches cleanly:', err);
 	}

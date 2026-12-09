@@ -205,6 +205,20 @@ export default function SettingsMenu() {
 			</DialogControlsSection>
 
 			<DialogControlsSection>
+				<DialogControlsSectionHeader>Sorting Behavior</DialogControlsSectionHeader>
+				<Field
+					label="Per-Collection Sort"
+					description="Remember each collection's sort option and direction independently instead of sharing one global sort."
+					bottomSeparator="none"
+				>
+					<Toggle
+						value={settings.perCollectionSort}
+						onChange={(checked) => void patchSettings({ perCollectionSort: checked })}
+					/>
+				</Field>
+			</DialogControlsSection>
+
+			<DialogControlsSection>
 				<DialogControlsSectionHeader>Data Management</DialogControlsSectionHeader>
 				<Field
 					label="Soft Cache Expiration (Days)"

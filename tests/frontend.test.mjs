@@ -15,6 +15,8 @@ let savedDiskSettings = {
 	enabledMetrics: { steam_1: true, steam_5: true, hltb_main: true, sh_median: true },
 	sortDirection: '',
 	lastUsedMetric: '',
+	perCollectionSort: false,
+	collectionSortStates: {},
 	showcaseSortStates: {},
 	softCacheDays: 30,
 	hardCacheDays: 120,
@@ -501,6 +503,97 @@ describe('native Steam injectors', () => {
 				lastUsedMetric: '',
 				sortDirection: '',
 				enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, hltb_main: true },
+			});
+		}
+	});
+
+	test('isolates per-collection sort metrics, native sort restoration, and capsule badges when enabled', async () => {
+		const makeCollectionDropdown = (collectionId, initialSortBy, onSortChange = () => {}) => {
+			const dd = new MockSortingDropDown();
+			dd.props = { initialValue: initialSortBy, onSortChangeCallback: onSortChange };
+			const sections = [
+				{
+					subSectionName: 'A',
+					children: [
+						{ m_overview: { appid: 440, sort_as: 'a' } },
+						{ m_overview: { appid: 620, sort_as: 'b' } },
+					],
+				},
+			];
+			dd._reactInternals = {
+				return: {
+					sibling: {
+						pendingProps: {
+							appOverviews: [{ appid: 440 }, { appid: 620 }],
+							childSections: sections,
+							eSortBy: initialSortBy,
+						},
+					},
+					alternate: null,
+					return: { pendingProps: { strCollectionId: collectionId } },
+				},
+			};
+			return { dd, sections };
+		};
+
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			perCollectionSort: true,
+			lastUsedMetric: 'hltb_main',
+			collectionSortStates: {},
+		});
+
+		try {
+			// Collection A selects HLTB Main Story; Collection B selects native Last Played (5).
+			const colA = makeCollectionDropdown('uc-backlog', 1);
+			colA.dd.render();
+			const vdomA1 = colA.dd.render();
+			vdomA1.props.children[1].props.onChange({ data: 'hltb_main', defaultDir: 'desc' });
+			colA.dd.render();
+			assert.equal(colA.sections[0].subSectionName, 'Over 10 Hours');
+			assert.equal(
+				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
+				3,
+			);
+
+			const colB = makeCollectionDropdown('type-games', 5);
+			colB.dd.render();
+			const vdomB1 = colB.dd.render();
+			vdomB1.props.children[1].props.onChange({ data: 5 });
+			colB.dd.render();
+			assert.equal(settingsMod.getSettings().collectionSortStates['type-games'].nativeSortBy, 5);
+			assert.equal(
+				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
+				2,
+			);
+
+			// Navigating back to Collection B while Steam is still on eSortBy=1 restores nativeSortBy=5.
+			let restoredSortBy = null;
+			const colBReturn = makeCollectionDropdown('type-games', 1, (nextSort) => {
+				restoredSortBy = nextSort;
+			});
+			colBReturn.dd.render();
+			const vdomBReturn = colBReturn.dd.render();
+			assert.equal(vdomBReturn.props.children[1].props.selectedOption, 5);
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(restoredSortBy, 5);
+
+			// Unconfigured Collection C does NOT inherit global lastUsedMetric ('hltb_main') or Collection A's metric.
+			const colC = makeCollectionDropdown('uc-unconfigured', 1);
+			colC.dd.render();
+			colC.dd.render();
+			assert.equal(colC.sections[0].subSectionName, 'A');
+			assert.equal(
+				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
+				2,
+			);
+		} finally {
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				perCollectionSort: false,
+				collectionSortStates: {},
+				lastUsedMetric: '',
+				sortDirection: '',
 			});
 		}
 	});
