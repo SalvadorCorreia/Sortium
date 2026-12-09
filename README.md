@@ -23,6 +23,7 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 
 Sortium provides several customization options through the settings page. Users can customize:
 *   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options) and their individual metrics.
+*   **Sorting Behavior:** Optionally enable **Per-Collection Sort** so each Steam collection remembers its own sort option and direction independently instead of sharing one global sort.
 *   **Data Management:** Adjust Soft and Hard cache expiration days to control background data fetching. You can also manually Force Sync the library or clear the local cache.
 *   **Advanced & Debugging:** Toggle developer logging and view current internal states.
 
