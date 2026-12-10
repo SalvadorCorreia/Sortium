@@ -86,7 +86,7 @@ const rpcHandlers = {
 					metrics: [
 						{ id: 'calc_story_remaining', name: 'Main Story Remaining', description: 'Story time minus playtime', type: 'time_remaining', defaultDir: 'asc', sourceStream: 'hltb' },
 						{ id: 'calc_complete_remaining', name: 'Completionist Remaining', description: 'Blended time and achievement estimate', type: 'time_remaining', defaultDir: 'asc', sourceStream: 'hltb' },
-						{ id: 'calc_completion_progress', name: 'Est. Completion Progress', description: 'Blended achievement and playtime %', type: 'rating', defaultDir: 'desc', sourceStream: 'hltb' },
+						{ id: 'calc_completion_progress', name: 'Est. Completion Progress', description: 'Blended achievement and playtime %', type: 'progress', defaultDir: 'desc', sourceStream: 'hltb' },
 						{ id: 'calc_points_per_hour', name: 'Hunter Points / Hour', description: 'Points per median hour', type: 'rate', defaultDir: 'desc', sourceStream: 'sh' },
 						{ id: 'calc_achievements_per_hour', name: 'Achievements / Hour', description: 'Achievements per median hour', type: 'rate_count', defaultDir: 'desc', sourceStream: 'sh' },
 					],
@@ -353,17 +353,20 @@ describe('sorting utilities', () => {
 		// 730: 100% achievements unlocked (17/17) -> Confirmed Completed (0).
 		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 900 }, 730), 0);
 		assert.equal(sortingMod.getMetricValue('calc_complete_remaining', { complete: 900 }, 730), 0);
-		assert.equal(sortingMod.formatMetricValue(0, 'calc_complete_remaining', 'CACHED', 'badge', 730), '✓ Done (17/17)');
+		assert.equal(sortingMod.formatMetricValue(0, 'calc_complete_remaining', 'CACHED', 'badge', 730), '★ Done (17/17)');
 		assert.equal(sortingMod.formatMetricValue(0, 'calc_complete_remaining', 'CACHED', 'section', 730), 'Completed');
 
 		// 620: complete 400m, playtime 420m (timeRem=0), ach 75% (achRem=100m) -> blended 50m instead of 0 mins!
 		assert.equal(sortingMod.getMetricValue('calc_complete_remaining', { complete: 400 }, 620), 50);
 		assert.equal(sortingMod.formatMetricValue(50, 'calc_complete_remaining', 'CACHED', 'badge', 620), '~50 mins (30/40)');
 
-		// Blended completion progress: 620 has complete 600m (70% time) & 75% achievements -> 72.5%; 730 is 100%.
+		// Blended completion progress: 620 has complete 600m (70% time) & 75% achievements -> 72.5%; 730 is ★ 100%.
 		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 600 }, 620), 72.5);
+		assert.equal(sortingMod.formatMetricValue(72.5, 'calc_completion_progress', 'CACHED', 'badge', 620), '72.5% (30/40)');
 		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 100 }, 620), 87.5);
 		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 900 }, 730), 100);
+		assert.equal(sortingMod.formatMetricValue(100, 'calc_completion_progress', 'CACHED', 'badge', 730), '★ 100% (17/17)');
+		assert.equal(sortingMod.formatMetricValue(100, 'calc_completion_progress', 'CACHED', 'section', 730), 'Completed');
 		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 100 }, 3500000001), 99.9);
 
 		assert.equal(sortingMod.getMetricValue('calc_points_per_hour', { points: 1200, median: 240 }), 300);

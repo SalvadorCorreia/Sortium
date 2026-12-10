@@ -32,6 +32,7 @@ export default function SettingsMenu() {
 	const [isConfirmingClear, setIsConfirmingClear] = useState(false);
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [syncFeedback, setSyncFeedback] = useState<{ text: string; color: string } | null>(null);
+	const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
 	const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
@@ -200,7 +201,6 @@ export default function SettingsMenu() {
 										<Field
 											key={metric.id}
 											label={metric.name}
-											description={metric.description}
 											bottomSeparator="none"
 										>
 											<Toggle
@@ -213,6 +213,40 @@ export default function SettingsMenu() {
 											/>
 										</Field>
 									))}
+
+									{stream.metrics.some((m) => Boolean(m.description)) && (
+										<div style={{ marginTop: '8px' }}>
+											<DialogButton
+												onClick={() =>
+													setExpandedDetails((prev) => ({ ...prev, [stream.id]: !prev[stream.id] }))
+												}
+												style={{ paddingInline: '10px', width: 'auto' }}
+											>
+												{expandedDetails[stream.id] ? 'Hide calculation details ▾' : 'Show calculation details ▸'}
+											</DialogButton>
+											{expandedDetails[stream.id] && (
+												<div
+													style={{
+														marginTop: '10px',
+														padding: '10px 12px',
+														borderRadius: '4px',
+														background: 'rgba(255,255,255,0.04)',
+														fontSize: '12px',
+														lineHeight: '1.5',
+														color: '#b8bcbf',
+													}}
+												>
+													{stream.metrics
+														.filter((m) => Boolean(m.description))
+														.map((metric) => (
+															<div key={metric.id} style={{ marginBottom: '8px' }}>
+																<strong style={{ color: '#ffffff' }}>{metric.name}:</strong> {metric.description}
+															</div>
+														))}
+												</div>
+											)}
+										</div>
+									)}
 								</div>
 							)}
 						</div>

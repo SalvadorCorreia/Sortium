@@ -13,7 +13,7 @@ M.metrics = {
 	{
 		id = "calc_story_remaining",
 		name = "Main Story Remaining",
-		description = "HLTB Main Story minus Steam playtime. Shows Done at 100% achievements, or Past avg when playtime exceeds the estimate.",
+		description = "Formula: HLTB Main Story − Steam playtime. If 100% of Steam achievements are unlocked, marks ★ Done (Completed). If playtime ≥ HLTB Main Story without 100% achievements, marks Past avg (Past Estimate) instead of 0 mins.",
 		type = "time_remaining",
 		defaultDir = "asc",
 		sourceStream = "hltb",
@@ -21,7 +21,7 @@ M.metrics = {
 	{
 		id = "calc_complete_remaining",
 		name = "Completionist Remaining",
-		description = "Average of HLTB Completionist minus playtime and achievement-based time remaining. Shows Done at 100% achievements.",
+		description = "Formula: avg(max(0, HLTB Completionist − playtime), HLTB Completionist × (1 − achievement%)). Falls back to HLTB Completionist − playtime when a game has no achievements. Marks ★ Done (Completed) at 100% achievements, or Past avg when over estimate with no achievements.",
 		type = "time_remaining",
 		defaultDir = "asc",
 		sourceStream = "hltb",
@@ -29,15 +29,15 @@ M.metrics = {
 	{
 		id = "calc_completion_progress",
 		name = "Est. Completion Progress",
-		description = "50/50 blend of Steam achievement % and playtime vs. HLTB Completionist (reaches 100% only when all achievements are unlocked).",
-		type = "rating",
+		description = "Formula: (Steam achievement% + min(100, playtime / HLTB Completionist × 100)) / 2 (falls back to HLTB Main Story if Completionist is missing, or playtime% alone when a game has no achievements). Capped at 99.9% until all Steam achievements are unlocked, which marks ★ 100% (Completed).",
+		type = "progress",
 		defaultDir = "desc",
 		sourceStream = "hltb",
 	},
 	{
 		id = "calc_points_per_hour",
 		name = "Hunter Points / Hour",
-		description = "Steam Hunters total points divided by median completion time in hours.",
+		description = "Formula: Steam Hunters total points ÷ (Steam Hunters median completion minutes ÷ 60). Requires positive points and median time.",
 		type = "rate",
 		defaultDir = "desc",
 		sourceStream = "sh",
@@ -45,7 +45,7 @@ M.metrics = {
 	{
 		id = "calc_achievements_per_hour",
 		name = "Achievements / Hour",
-		description = "Total Steam achievements divided by Steam Hunters median completion time in hours.",
+		description = "Formula: Steam Hunters total achievements ÷ (Steam Hunters median completion minutes ÷ 60). Requires positive achievements and median time.",
 		type = "rate_count",
 		defaultDir = "desc",
 		sourceStream = "sh",

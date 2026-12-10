@@ -304,10 +304,23 @@ export function formatMetricValue(
 
 		const ach = getAppAchievementProgress(appId);
 		const achSuffix = ach ? ` (${ach.unlocked}/${ach.total})` : '';
-		if (value! === 0) return `✓ Done${achSuffix}`;
+		if (value! === 0) return `★ Done${achSuffix}`;
 		if (value! < 1) return `Past avg${achSuffix}`;
 		const timeLabel = value! < 120 ? `~${Math.round(value!)} mins` : `~${(value! / 60).toFixed(1)} hrs`;
 		return `${timeLabel}${achSuffix}`;
+	}
+
+	if (metricType === 'progress') {
+		if (mode === 'section') {
+			if (value! >= 100) return 'Completed';
+			const tiers = SECTION_THRESHOLDS.rating!;
+			return tiers.find(([min]) => value! >= min)?.[1] ?? 'No Data';
+		}
+
+		const ach = getAppAchievementProgress(appId);
+		const achSuffix = ach ? ` (${ach.unlocked}/${ach.total})` : '';
+		if (value! >= 100) return `★ 100%${achSuffix}`;
+		return `${value!.toFixed(1)}%${achSuffix}`;
 	}
 
 	if (mode === 'section') {

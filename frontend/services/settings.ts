@@ -9,7 +9,7 @@ export interface Metric {
 	id: string;
 	name: string;
 	description?: string;
-	type: 'time' | 'time_remaining' | 'rating' | 'score' | 'count' | 'rate' | 'rate_count' | 'native';
+	type: 'time' | 'time_remaining' | 'progress' | 'rating' | 'score' | 'count' | 'rate' | 'rate_count' | 'native';
 	defaultDir: 'asc' | 'desc';
 	sourceStream?: string;
 }
