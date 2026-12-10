@@ -421,15 +421,23 @@ function persistSortState(
 	});
 }
 
-function resolveTargetState(target: SortingTarget) {
+interface ResolvedTargetState {
+	targetKey: string;
+	activeMetric: string;
+	persistedDirection: 'asc' | 'desc' | '';
+	savedNativeSortBy: number | undefined;
+	usePerCollection: boolean;
+}
+
+function resolveTargetState(target: SortingTarget): ResolvedTargetState {
 	const settings = getSettings();
 	if (target.type === 'showcase') {
 		const saved = settings.showcaseSortStates?.[target.showcaseKey];
 		return {
 			targetKey: target.showcaseKey,
 			activeMetric: saved?.metric || '',
-			persistedDirection: saved?.sortDirection || ('' as const),
-			savedNativeSortBy: undefined as number | undefined,
+			persistedDirection: saved?.sortDirection || '',
+			savedNativeSortBy: undefined,
 			usePerCollection: false,
 		};
 	}
@@ -439,7 +447,7 @@ function resolveTargetState(target: SortingTarget) {
 		return {
 			targetKey: `collection:${target.collectionId}`,
 			activeMetric: saved?.metric || '',
-			persistedDirection: saved?.sortDirection || ('' as const),
+			persistedDirection: saved?.sortDirection || '',
 			savedNativeSortBy: saved?.nativeSortBy,
 			usePerCollection: true,
 		};
@@ -449,7 +457,7 @@ function resolveTargetState(target: SortingTarget) {
 		targetKey: 'collection',
 		activeMetric: settings.lastUsedMetric,
 		persistedDirection: settings.sortDirection,
-		savedNativeSortBy: undefined as number | undefined,
+		savedNativeSortBy: undefined,
 		usePerCollection: false,
 	};
 }

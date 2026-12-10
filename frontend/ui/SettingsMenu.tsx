@@ -22,6 +22,26 @@ import {
 import { queueService } from '../services/queue';
 import { formatProgressFeedback } from '../utils/sorting';
 
+function getEnabledFetchableStreamIds(streams: DataStream[], settings: PluginSettings | null): string[] {
+	if (!settings) return [];
+	const ids = new Set<string>();
+	for (const stream of streams) {
+		const isEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+		if (!isEnabled || stream.native) continue;
+		if (!stream.derived) {
+			ids.add(stream.id);
+			continue;
+		}
+		// Sync underlying source streams needed by enabled derived metrics even if the raw stream is hidden.
+		for (const metric of stream.metrics) {
+			if (metric.sourceStream && settings.enabledMetrics[metric.id] !== false) {
+				ids.add(metric.sourceStream);
+			}
+		}
+	}
+	return Array.from(ids);
+}
+
 /**
  * Renders the Sortium configuration interface in the Steam client settings.
  * Allows managing data stream toggles, metric visibility, and cache operations.
@@ -61,25 +81,7 @@ export default function SettingsMenu() {
 		};
 	}, []);
 
-	const enabledFetchableIds = (() => {
-		if (!settings) return [];
-		const ids = new Set<string>();
-		for (const stream of streams) {
-			const isEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
-			if (!isEnabled || stream.native) continue;
-			if (!stream.derived) {
-				ids.add(stream.id);
-				continue;
-			}
-			// Sync underlying source streams needed by enabled derived metrics even if the raw stream is hidden.
-			for (const metric of stream.metrics) {
-				if (metric.sourceStream && settings.enabledMetrics[metric.id] !== false) {
-					ids.add(metric.sourceStream);
-				}
-			}
-		}
-		return Array.from(ids);
-	})();
+	const enabledFetchableIds = getEnabledFetchableStreamIds(streams, settings);
 	const enabledFetchableKey = enabledFetchableIds.join(',');
 
 	useEffect(() => {
@@ -177,6 +179,7 @@ export default function SettingsMenu() {
 
 				{streams.map((stream) => {
 					const isStreamEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+					const describedMetrics = stream.metrics.filter((m) => Boolean(m.description));
 
 					return (
 						<div key={stream.id} style={{ marginBottom: '24px' }}>
@@ -213,7 +216,7 @@ export default function SettingsMenu() {
 										</Field>
 									))}
 
-									{stream.metrics.some((m) => Boolean(m.description)) && (
+									{describedMetrics.length > 0 && (
 										<div style={{ marginTop: '8px' }}>
 											<DialogButton
 												onClick={() =>
@@ -238,13 +241,11 @@ export default function SettingsMenu() {
 													{stream.description && (
 														<div style={{ marginBottom: '10px', color: '#dcdedf' }}>{stream.description}</div>
 													)}
-													{stream.metrics
-														.filter((m) => Boolean(m.description))
-														.map((metric) => (
-															<div key={metric.id} style={{ marginBottom: '8px' }}>
-																<strong style={{ color: '#ffffff' }}>{metric.name}:</strong> {metric.description}
-															</div>
-														))}
+													{describedMetrics.map((metric) => (
+														<div key={metric.id} style={{ marginBottom: '8px' }}>
+															<strong style={{ color: '#ffffff' }}>{metric.name}:</strong> {metric.description}
+														</div>
+													))}
 												</div>
 											)}
 										</div>

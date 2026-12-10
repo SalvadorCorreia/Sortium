@@ -78,10 +78,13 @@ interface AchievementProgress {
 	allUnlocked: boolean;
 }
 
+function getAppOverview(appId?: number): any {
+	if (typeof appId !== 'number' || typeof appStore === 'undefined') return null;
+	return appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId) ?? null;
+}
+
 function getAppPlaytimeMinutes(appId?: number): number {
-	if (typeof appId !== 'number' || typeof appStore === 'undefined') return 0;
-	const overview = appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId);
-	const mins = overview?.minutes_playtime_forever;
+	const mins = getAppOverview(appId)?.minutes_playtime_forever;
 	return typeof mins === 'number' && mins > 0 ? mins : 0;
 }
 
@@ -90,7 +93,7 @@ function getAppAchievementProgress(appId?: number): AchievementProgress | null {
 	const mapCache = appAchievementProgressCache.m_achievementProgress?.mapCache;
 	const entry = mapCache?.get?.(appId);
 	if (!entry) {
-		if (appId > 0 && appId < SHORTCUT_APP_ID_MIN && appStore?.GetAppOverviewByAppID?.(appId)) {
+		if (appId > 0 && appId < SHORTCUT_APP_ID_MIN && getAppOverview(appId)) {
 			appAchievementProgressCache.QueueCacheUpdate?.(appId);
 		}
 		return null;
@@ -270,6 +273,19 @@ export function sortApps<
 	});
 }
 
+function lookupSectionTier(thresholds: [number, string][], value: number): string {
+	return thresholds.find(([min]) => value >= min)?.[1] ?? 'No Data';
+}
+
+function formatMinutes(minutes: number): string {
+	return minutes < 120 ? `${Math.round(minutes)} mins` : `${(minutes / 60).toFixed(1)} hrs`;
+}
+
+function formatAchievementSuffix(appId?: number): string {
+	const ach = getAppAchievementProgress(appId);
+	return ach ? ` (${ach.unlocked}/${ach.total})` : '';
+}
+
 /**
  * Formats a raw metric number into a human-readable UI badge or section header string.
  * Evaluates entry state and target mode ('badge' or 'section') to return the formatted label.
@@ -289,6 +305,7 @@ export function formatMetricValue(
 		if (state === 'ERROR_CACHE' || isMissingValue) return 'No data';
 	}
 
+	const numValue = value as number;
 	const metricType =
 		getAvailableStreams()
 			.flatMap((s) => s.metrics)
@@ -296,52 +313,45 @@ export function formatMetricValue(
 
 	if (metricType === 'time_remaining') {
 		if (mode === 'section') {
-			if (value! === 0) return 'Completed';
-			if (value! < 1) return 'Past Estimate';
-			const tiers = SECTION_THRESHOLDS.time!;
-			return tiers.find(([min]) => value! >= min)?.[1] ?? 'No Data';
+			if (numValue === 0) return 'Completed';
+			if (numValue < 1) return 'Past Estimate';
+			return lookupSectionTier(SECTION_THRESHOLDS.time!, numValue);
 		}
 
-		const ach = getAppAchievementProgress(appId);
-		const achSuffix = ach ? ` (${ach.unlocked}/${ach.total})` : '';
-		if (value! === 0) return `★ Done${achSuffix}`;
-		if (value! < 1) return `Past avg${achSuffix}`;
-		const timeLabel = value! < 120 ? `~${Math.round(value!)} mins` : `~${(value! / 60).toFixed(1)} hrs`;
-		return `${timeLabel}${achSuffix}`;
+		const achSuffix = formatAchievementSuffix(appId);
+		if (numValue === 0) return `★ Done${achSuffix}`;
+		if (numValue < 1) return `Past avg${achSuffix}`;
+		return `~${formatMinutes(numValue)}${achSuffix}`;
 	}
 
 	if (metricType === 'progress') {
 		if (mode === 'section') {
-			if (value! >= 100) return 'Completed';
-			const tiers = SECTION_THRESHOLDS.rating!;
-			return tiers.find(([min]) => value! >= min)?.[1] ?? 'No Data';
+			return numValue >= 100 ? 'Completed' : lookupSectionTier(SECTION_THRESHOLDS.rating!, numValue);
 		}
 
-		const ach = getAppAchievementProgress(appId);
-		const achSuffix = ach ? ` (${ach.unlocked}/${ach.total})` : '';
-		if (value! >= 100) return `★ 100%${achSuffix}`;
-		return `${value!.toFixed(1)}%${achSuffix}`;
+		const achSuffix = formatAchievementSuffix(appId);
+		if (numValue >= 100) return `★ 100%${achSuffix}`;
+		return `${numValue.toFixed(1)}%${achSuffix}`;
 	}
 
 	if (mode === 'section') {
-		const tiers = SECTION_THRESHOLDS[metricType] ?? SECTION_THRESHOLDS.time!;
-		return tiers.find(([min]) => value! >= min)?.[1] ?? 'No Data';
+		return lookupSectionTier(SECTION_THRESHOLDS[metricType] ?? SECTION_THRESHOLDS.time!, numValue);
 	}
 
 	switch (metricType) {
 		case 'rating':
-			return `${value!.toFixed(1)}%`;
+			return `${numValue.toFixed(1)}%`;
 		case 'score':
-			return `${Math.round(value!).toLocaleString()} points`;
+			return `${Math.round(numValue).toLocaleString()} points`;
 		case 'count':
-			return `${Math.round(value!).toLocaleString()} achievements`;
+			return `${Math.round(numValue).toLocaleString()} achievements`;
 		case 'rate':
-			return `${Math.round(value!).toLocaleString()} pts/hr`;
+			return `${Math.round(numValue).toLocaleString()} pts/hr`;
 		case 'rate_count':
-			return `${value!.toFixed(1)} ach/hr`;
+			return `${numValue.toFixed(1)} ach/hr`;
 		case 'time':
 		default:
-			return value! < 120 ? `${Math.round(value!)} mins` : `${(value! / 60).toFixed(1)} hrs`;
+			return formatMinutes(numValue);
 	}
 }
 
