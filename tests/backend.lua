@@ -82,6 +82,7 @@ local ok, err = pcall(function()
 		assert(res.data[3].id == "sh" and res.data[3].native == false and res.data[3].supportsNonSteam == false)
 		assert(res.data[4].id == "calc" and res.data[4].derived == true and res.data[4].defaultEnabled == false)
 		assert(res.data[4].metrics[1].sourceStream == "hltb")
+		assert(type(res.data[4].metrics[1].description) == "string" and #res.data[4].metrics[1].description > 0)
 		assert(registry.by_id["hltb"] ~= nil and registry.by_id["sh"] ~= nil and registry.by_id["calc"] ~= nil)
 	end)
 

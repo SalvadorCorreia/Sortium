@@ -22,6 +22,7 @@ for _, stream in ipairs(registry) do
 		table.insert(safe_metrics, {
 			id = metric.id,
 			name = metric.name,
+			description = metric.description,
 			type = metric.type or "time",
 			defaultDir = metric.defaultDir or "desc",
 			sourceStream = metric.sourceStream,
