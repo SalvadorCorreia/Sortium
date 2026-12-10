@@ -200,6 +200,7 @@ export default function SettingsMenu() {
 										<Field
 											key={metric.id}
 											label={metric.name}
+											description={metric.description}
 											bottomSeparator="none"
 										>
 											<Toggle

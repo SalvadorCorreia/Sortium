@@ -335,6 +335,7 @@ function syncCollectionGridSections(
 				activeMetric,
 				queueService.getEntryState(streamId, appId),
 				'section',
+				appId,
 			);
 
 			if (sectionName !== currentSectionName || nextSections.length === 0) {
@@ -650,7 +651,13 @@ export function injectNativeSortingDropdown() {
 					const streamId = resolveSourceStreamId(activeMetric);
 					const appId = props.app.appid;
 					const value = getMetricValue(activeMetric, queueService.getCachedData(streamId, appId), appId);
-					const metricText = formatMetricValue(value, activeMetric, queueService.getEntryState(streamId, appId));
+					const metricText = formatMetricValue(
+						value,
+						activeMetric,
+						queueService.getEntryState(streamId, appId),
+						'badge',
+						appId,
+					);
 
 					vdom.props.children.splice(1, 0, <div className={cachedSubscriptClass}>{metricText}</div>);
 					return vdom;

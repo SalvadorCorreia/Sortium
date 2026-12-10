@@ -18,7 +18,8 @@ let savedDiskSettings = {
 		hltb_main: true,
 		sh_median: true,
 		calc_story_remaining: true,
-		calc_story_progress: true,
+		calc_complete_remaining: true,
+		calc_completion_progress: true,
 		calc_points_per_hour: true,
 		calc_achievements_per_hour: true,
 	},
@@ -83,10 +84,11 @@ const rpcHandlers = {
 					defaultEnabled: false,
 					supportsNonSteam: false,
 					metrics: [
-						{ id: 'calc_story_remaining', name: 'Main Story Remaining', type: 'time', defaultDir: 'asc', sourceStream: 'hltb' },
-						{ id: 'calc_story_progress', name: 'Est. Story Progress', type: 'rating', defaultDir: 'desc', sourceStream: 'hltb' },
-						{ id: 'calc_points_per_hour', name: 'Hunter Points / Hour', type: 'rate', defaultDir: 'desc', sourceStream: 'sh' },
-						{ id: 'calc_achievements_per_hour', name: 'Achievements / Hour', type: 'rate_count', defaultDir: 'desc', sourceStream: 'sh' },
+						{ id: 'calc_story_remaining', name: 'Main Story Remaining', description: 'Story time minus playtime', type: 'time_remaining', defaultDir: 'asc', sourceStream: 'hltb' },
+						{ id: 'calc_complete_remaining', name: 'Completionist Remaining', description: 'Blended time and achievement estimate', type: 'time_remaining', defaultDir: 'asc', sourceStream: 'hltb' },
+						{ id: 'calc_completion_progress', name: 'Est. Completion Progress', description: 'Blended achievement and playtime %', type: 'rating', defaultDir: 'desc', sourceStream: 'hltb' },
+						{ id: 'calc_points_per_hour', name: 'Hunter Points / Hour', description: 'Points per median hour', type: 'rate', defaultDir: 'desc', sourceStream: 'sh' },
+						{ id: 'calc_achievements_per_hour', name: 'Achievements / Hour', description: 'Achievements per median hour', type: 'rate_count', defaultDir: 'desc', sourceStream: 'sh' },
 					],
 				},
 			],
@@ -261,10 +263,22 @@ before(async () => {
 		m_mapApps: new Map([
 			[440, { appid: 440, app_type: 1, sort_as: 'tf2', display_name: 'Team Fortress 2', minutes_playtime_forever: 60 }],
 			[620, { appid: 620, app_type: 1, sort_as: 'portal 2', display_name: 'Portal 2', minutes_playtime_forever: 420 }],
-			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game', display_name: 'Alan Wake Remastered', minutes_playtime_forever: 0 }],
+			[730, { appid: 730, app_type: 1, sort_as: 'completed game', display_name: 'Completed Game', minutes_playtime_forever: 500 }],
+			[3500000001, { appid: 3500000001, app_type: 0x40000000, sort_as: 'nonsteam game', display_name: 'Alan Wake Remastered', minutes_playtime_forever: 700 }],
 			[999999, { appid: 999999, app_type: 0x40000001, sort_as: 'shortcut bitmask', display_name: 'Ghost Recon Breakpoint', minutes_playtime_forever: 0 }],
 		]),
 		GetAppOverviewByAppID: (id) => global.appStore.m_mapApps.get(id),
+	};
+
+	global.appAchievementProgressCache = {
+		m_achievementProgress: {
+			mapCache: new Map([
+				[440, { appid: 440, unlocked: 5, total: 20, percentage: 25, all_unlocked: false }],
+				[620, { appid: 620, unlocked: 30, total: 40, percentage: 75, all_unlocked: false }],
+				[730, { appid: 730, unlocked: 17, total: 17, percentage: 100, all_unlocked: true }],
+			]),
+		},
+		QueueCacheUpdate: () => {},
 	};
 
 	const cjsRequire = Module.createRequire(import.meta.url);
@@ -316,7 +330,7 @@ describe('sorting utilities', () => {
 		assert.equal(sortingMod.formatMetricValue(6.25, 'calc_achievements_per_hour', 'CACHED', 'section'), 'Over 5 ach/hr');
 	});
 
-	test('keeps opt-in arithmetic stream disabled by default and computes derived metrics accurately', async () => {
+	test('keeps opt-in arithmetic stream disabled by default and computes achievement-aware metrics accurately', async () => {
 		const baseOpts = [{ label: 'Alphabetical', data: 1 }];
 		assert.equal(
 			sortingMod.filterNativeSortOptions(baseOpts).some((opt) => String(opt.data).startsWith('calc_')),
@@ -326,12 +340,32 @@ describe('sorting utilities', () => {
 		assert.equal(sortingMod.resolveSourceStreamId('calc_story_remaining'), 'hltb');
 		assert.equal(sortingMod.resolveSourceStreamId('calc_points_per_hour'), 'sh');
 
-		// 440: story 120m - playtime 60m = 60m remaining (50%); 620: story 600m - playtime 420m = 180m remaining (70%).
+		// 440: story 120m - playtime 60m = 60m remaining; 620: story 600m - playtime 420m = 180m remaining.
 		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 120 }, 440), 60);
 		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 600 }, 620), 180);
-		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 100 }, 620), 0);
-		assert.equal(sortingMod.getMetricValue('calc_story_progress', { story: 600 }, 620), 70);
-		assert.equal(sortingMod.getMetricValue('calc_story_progress', { story: 100 }, 620), 100);
+		// Playtime exceeds estimate without 100% achievements -> Past Estimate sentinel (0.5), never misleading 0 mins.
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 100 }, 620), 0.5);
+		assert.equal(sortingMod.formatMetricValue(0.5, 'calc_story_remaining', 'CACHED', 'badge', 620), 'Past avg (30/40)');
+		assert.equal(sortingMod.formatMetricValue(0.5, 'calc_story_remaining', 'CACHED', 'section', 620), 'Past Estimate');
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 300 }, 3500000001), 0.5);
+		assert.equal(sortingMod.formatMetricValue(0.5, 'calc_story_remaining', 'CACHED', 'badge', 3500000001), 'Past avg');
+
+		// 730: 100% achievements unlocked (17/17) -> Confirmed Completed (0).
+		assert.equal(sortingMod.getMetricValue('calc_story_remaining', { story: 900 }, 730), 0);
+		assert.equal(sortingMod.getMetricValue('calc_complete_remaining', { complete: 900 }, 730), 0);
+		assert.equal(sortingMod.formatMetricValue(0, 'calc_complete_remaining', 'CACHED', 'badge', 730), '✓ Done (17/17)');
+		assert.equal(sortingMod.formatMetricValue(0, 'calc_complete_remaining', 'CACHED', 'section', 730), 'Completed');
+
+		// 620: complete 400m, playtime 420m (timeRem=0), ach 75% (achRem=100m) -> blended 50m instead of 0 mins!
+		assert.equal(sortingMod.getMetricValue('calc_complete_remaining', { complete: 400 }, 620), 50);
+		assert.equal(sortingMod.formatMetricValue(50, 'calc_complete_remaining', 'CACHED', 'badge', 620), '~50 mins (30/40)');
+
+		// Blended completion progress: 620 has complete 600m (70% time) & 75% achievements -> 72.5%; 730 is 100%.
+		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 600 }, 620), 72.5);
+		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 100 }, 620), 87.5);
+		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 900 }, 730), 100);
+		assert.equal(sortingMod.getMetricValue('calc_completion_progress', { complete: 100 }, 3500000001), 99.9);
+
 		assert.equal(sortingMod.getMetricValue('calc_points_per_hour', { points: 1200, median: 240 }), 300);
 		assert.equal(sortingMod.getMetricValue('calc_achievements_per_hour', { achievements: 40, median: 240 }), 10);
 		assert.equal(sortingMod.getMetricValue('calc_points_per_hour', { points: 1200, median: 0 }), null);
@@ -524,7 +558,7 @@ describe('native Steam injectors', () => {
 		assert.equal(customBadge.props.children.length, 3);
 		assert.equal(customBadge.props.children[1].props.children, '10.0 hrs');
 
-		// Derived calc metric routes through its sourceStream (hltb) and subtracts playtime (600 - 420 = 180m = 3.0 hrs).
+		// Derived calc metric routes through its sourceStream (hltb), subtracts playtime (600 - 420 = 180m = ~3.0 hrs), and appends achievement count.
 		const derivedBadge = MockCapsuleMemo.type({
 			context: 1,
 			app: { appid: 620 },
@@ -532,7 +566,7 @@ describe('native Steam injectors', () => {
 			bShowFriendsAsIcons: true,
 		});
 		assert.equal(derivedBadge.props.children.length, 3);
-		assert.equal(derivedBadge.props.children[1].props.children, '3.0 hrs');
+		assert.equal(derivedBadge.props.children[1].props.children, '~3.0 hrs (30/40)');
 
 		const nativeBadge = MockCapsuleMemo.type({
 			context: 1,

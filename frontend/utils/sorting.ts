@@ -68,6 +68,16 @@ const HLTB_KEY_MAP: Record<string, string> = {
 	hltb_completionist: 'complete',
 };
 
+const PAST_ESTIMATE_SENTINEL = 0.5;
+const SHORTCUT_APP_ID_MIN = 0x80000000;
+
+interface AchievementProgress {
+	unlocked: number;
+	total: number;
+	percentage: number;
+	allUnlocked: boolean;
+}
+
 function getAppPlaytimeMinutes(appId?: number): number {
 	if (typeof appId !== 'number' || typeof appStore === 'undefined') return 0;
 	const overview = appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId);
@@ -75,18 +85,68 @@ function getAppPlaytimeMinutes(appId?: number): number {
 	return typeof mins === 'number' && mins > 0 ? mins : 0;
 }
 
+function getAppAchievementProgress(appId?: number): AchievementProgress | null {
+	if (typeof appId !== 'number' || typeof appAchievementProgressCache === 'undefined') return null;
+	const mapCache = appAchievementProgressCache.m_achievementProgress?.mapCache;
+	const entry = mapCache?.get?.(appId);
+	if (!entry) {
+		if (appId > 0 && appId < SHORTCUT_APP_ID_MIN && appStore?.GetAppOverviewByAppID?.(appId)) {
+			appAchievementProgressCache.QueueCacheUpdate?.(appId);
+		}
+		return null;
+	}
+	if (typeof entry.total !== 'number' || entry.total <= 0) return null;
+
+	const unlocked = typeof entry.unlocked === 'number' ? entry.unlocked : 0;
+	const percentage = typeof entry.percentage === 'number' ? entry.percentage : (unlocked / entry.total) * 100;
+	return {
+		unlocked,
+		total: entry.total,
+		percentage,
+		allUnlocked: Boolean(entry.all_unlocked || unlocked >= entry.total || percentage >= 100),
+	};
+}
+
+function computeRemainingMinutes(rawMinutes: number): number {
+	if (rawMinutes <= 0) return PAST_ESTIMATE_SENTINEL;
+	return Math.max(1, Math.round(rawMinutes));
+}
+
 const DERIVED_METRIC_COMPUTERS: Record<string, (data: any, appId?: number) => number | null> = {
 	calc_story_remaining: (data, appId) => {
 		if (typeof data?.story !== 'number' || data.story <= 0) return null;
-		return Math.max(0, data.story - getAppPlaytimeMinutes(appId));
+		const ach = getAppAchievementProgress(appId);
+		if (ach?.allUnlocked) return 0;
+		return computeRemainingMinutes(data.story - getAppPlaytimeMinutes(appId));
 	},
 	calc_complete_remaining: (data, appId) => {
 		if (typeof data?.complete !== 'number' || data.complete <= 0) return null;
-		return Math.max(0, data.complete - getAppPlaytimeMinutes(appId));
+		const ach = getAppAchievementProgress(appId);
+		if (ach?.allUnlocked) return 0;
+
+		const timeRemaining = Math.max(0, data.complete - getAppPlaytimeMinutes(appId));
+		if (!ach) {
+			return computeRemainingMinutes(timeRemaining);
+		}
+		const achRemaining = data.complete * (1 - Math.min(100, ach.percentage) / 100);
+		return computeRemainingMinutes((timeRemaining + achRemaining) / 2);
 	},
-	calc_story_progress: (data, appId) => {
-		if (typeof data?.story !== 'number' || data.story <= 0) return null;
-		return Math.min(100, (getAppPlaytimeMinutes(appId) / data.story) * 100);
+	calc_completion_progress: (data, appId) => {
+		const ach = getAppAchievementProgress(appId);
+		if (ach?.allUnlocked) return 100;
+
+		let target: number | null = null;
+		if (typeof data?.complete === 'number' && data.complete > 0) {
+			target = data.complete;
+		} else if (typeof data?.story === 'number' && data.story > 0) {
+			target = data.story;
+		}
+		if (target === null) return null;
+
+		const timePct = Math.min(100, (getAppPlaytimeMinutes(appId) / target) * 100);
+		const estimated = ach ? (ach.percentage + timePct) / 2 : timePct;
+		// Reserve 100.0% strictly for games confirmed complete via Steam achievements.
+		return Math.min(99.9, estimated);
 	},
 	calc_points_per_hour: (data) => {
 		if (typeof data?.points !== 'number' || data.points <= 0) return null;
@@ -219,6 +279,7 @@ export function formatMetricValue(
 	metricId: string,
 	state: AppState = 'CACHED',
 	mode: 'badge' | 'section' = 'badge',
+	appId?: number,
 ): string {
 	const isMissingValue = value === null || value === undefined || !Number.isFinite(value);
 	if (mode === 'section') {
@@ -232,6 +293,22 @@ export function formatMetricValue(
 		getAvailableStreams()
 			.flatMap((s) => s.metrics)
 			.find((m) => m.id === metricId)?.type || 'time';
+
+	if (metricType === 'time_remaining') {
+		if (mode === 'section') {
+			if (value! === 0) return 'Completed';
+			if (value! < 1) return 'Past Estimate';
+			const tiers = SECTION_THRESHOLDS.time!;
+			return tiers.find(([min]) => value! >= min)?.[1] ?? 'No Data';
+		}
+
+		const ach = getAppAchievementProgress(appId);
+		const achSuffix = ach ? ` (${ach.unlocked}/${ach.total})` : '';
+		if (value! === 0) return `✓ Done${achSuffix}`;
+		if (value! < 1) return `Past avg${achSuffix}`;
+		const timeLabel = value! < 120 ? `~${Math.round(value!)} mins` : `~${(value! / 60).toFixed(1)} hrs`;
+		return `${timeLabel}${achSuffix}`;
+	}
 
 	if (mode === 'section') {
 		const tiers = SECTION_THRESHOLDS[metricType] ?? SECTION_THRESHOLDS.time!;
