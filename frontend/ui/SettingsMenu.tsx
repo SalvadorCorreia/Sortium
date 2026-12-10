@@ -182,7 +182,6 @@ export default function SettingsMenu() {
 						<div key={stream.id} style={{ marginBottom: '24px' }}>
 							<Field
 								label={stream.name}
-								description={stream.description}
 								bottomSeparator={isStreamEnabled ? 'none' : 'standard'}
 							>
 								<Toggle
@@ -236,6 +235,9 @@ export default function SettingsMenu() {
 														color: '#b8bcbf',
 													}}
 												>
+													{stream.description && (
+														<div style={{ marginBottom: '10px', color: '#dcdedf' }}>{stream.description}</div>
+													)}
 													{stream.metrics
 														.filter((m) => Boolean(m.description))
 														.map((metric) => (
