@@ -22,6 +22,26 @@ import {
 import { queueService } from '../services/queue';
 import { formatProgressFeedback } from '../utils/sorting';
 
+function getEnabledFetchableStreamIds(streams: DataStream[], settings: PluginSettings | null): string[] {
+	if (!settings) return [];
+	const ids = new Set<string>();
+	for (const stream of streams) {
+		const isEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+		if (!isEnabled || stream.native) continue;
+		if (!stream.derived) {
+			ids.add(stream.id);
+			continue;
+		}
+		// Sync underlying source streams needed by enabled derived metrics even if the raw stream is hidden.
+		for (const metric of stream.metrics) {
+			if (metric.sourceStream && settings.enabledMetrics[metric.id] !== false) {
+				ids.add(metric.sourceStream);
+			}
+		}
+	}
+	return Array.from(ids);
+}
+
 /**
  * Renders the Sortium configuration interface in the Steam client settings.
  * Allows managing data stream toggles, metric visibility, and cache operations.
@@ -32,6 +52,7 @@ export default function SettingsMenu() {
 	const [isConfirmingClear, setIsConfirmingClear] = useState(false);
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [syncFeedback, setSyncFeedback] = useState<{ text: string; color: string } | null>(null);
+	const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
 	const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
@@ -60,11 +81,7 @@ export default function SettingsMenu() {
 		};
 	}, []);
 
-	const enabledFetchableIds = settings
-		? streams
-				.filter((stream) => !stream.native && settings.enabledStreams[stream.id] !== false)
-				.map((stream) => stream.id)
-		: [];
+	const enabledFetchableIds = getEnabledFetchableStreamIds(streams, settings);
 	const enabledFetchableKey = enabledFetchableIds.join(',');
 
 	useEffect(() => {
@@ -161,7 +178,8 @@ export default function SettingsMenu() {
 				</DialogBodyText>
 
 				{streams.map((stream) => {
-					const isStreamEnabled = settings.enabledStreams[stream.id] !== false;
+					const isStreamEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
+					const describedMetrics = stream.metrics.filter((m) => Boolean(m.description));
 
 					return (
 						<div key={stream.id} style={{ marginBottom: '24px' }}>
@@ -197,11 +215,60 @@ export default function SettingsMenu() {
 											/>
 										</Field>
 									))}
+
+									{describedMetrics.length > 0 && (
+										<div style={{ marginTop: '8px' }}>
+											<DialogButton
+												onClick={() =>
+													setExpandedDetails((prev) => ({ ...prev, [stream.id]: !prev[stream.id] }))
+												}
+												style={{ paddingInline: '10px', width: 'auto' }}
+											>
+												{expandedDetails[stream.id] ? 'Hide calculation details ▾' : 'Show calculation details ▸'}
+											</DialogButton>
+											{expandedDetails[stream.id] && (
+												<div
+													style={{
+														marginTop: '10px',
+														padding: '10px 12px',
+														borderRadius: '4px',
+														background: 'rgba(255,255,255,0.04)',
+														fontSize: '12px',
+														lineHeight: '1.5',
+														color: '#b8bcbf',
+													}}
+												>
+													{stream.description && (
+														<div style={{ marginBottom: '10px', color: '#dcdedf' }}>{stream.description}</div>
+													)}
+													{describedMetrics.map((metric) => (
+														<div key={metric.id} style={{ marginBottom: '8px' }}>
+															<strong style={{ color: '#ffffff' }}>{metric.name}:</strong> {metric.description}
+														</div>
+													))}
+												</div>
+											)}
+										</div>
+									)}
 								</div>
 							)}
 						</div>
 					);
 				})}
+			</DialogControlsSection>
+
+			<DialogControlsSection>
+				<DialogControlsSectionHeader>Sorting Behavior</DialogControlsSectionHeader>
+				<Field
+					label="Per-Collection Sort"
+					description="Remember each collection's sort option and direction independently instead of sharing one global sort."
+					bottomSeparator="none"
+				>
+					<Toggle
+						value={settings.perCollectionSort}
+						onChange={(checked) => void patchSettings({ perCollectionSort: checked })}
+					/>
+				</Field>
 			</DialogControlsSection>
 
 			<DialogControlsSection>

@@ -10,4 +10,5 @@ declare global {
 	}
 	var MainWindowBrowserManager: any;
 	var appStore: any;
+	var appAchievementProgressCache: any;
 }

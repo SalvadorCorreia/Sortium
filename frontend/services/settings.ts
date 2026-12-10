@@ -8,8 +8,10 @@ import { logger, setLoggingEnabled } from './logger';
 export interface Metric {
 	id: string;
 	name: string;
-	type: 'time' | 'rating' | 'score' | 'count' | 'native';
+	description?: string;
+	type: 'time' | 'time_remaining' | 'progress' | 'rating' | 'score' | 'count' | 'rate' | 'rate_count' | 'native';
 	defaultDir: 'asc' | 'desc';
+	sourceStream?: string;
 }
 
 /**
@@ -20,8 +22,11 @@ export interface DataStream {
 	id: string;
 	name: string;
 	tag: string;
+	description?: string;
 	delay?: number;
 	native?: boolean;
+	derived?: boolean;
+	defaultEnabled?: boolean;
 	supportsNonSteam?: boolean;
 	metrics: Metric[];
 }
@@ -35,6 +40,16 @@ export interface ShowcaseSortState {
 }
 
 /**
+ * Per-collection sorting configuration used when per-collection sorting is enabled.
+ * Stores an optional custom Sortium metric ID, direction, and native Steam eSortBy fallback.
+ */
+export interface CollectionSortState {
+	metric: string;
+	sortDirection: 'asc' | 'desc' | '';
+	nativeSortBy?: number;
+}
+
+/**
  * Defines the user-configurable settings for the Sortium plugin.
  * Persisted to disk via the backend and dictates UI behavior and caching limits.
  */
@@ -43,6 +58,8 @@ export interface PluginSettings {
 	enabledMetrics: Record<string, boolean>;
 	sortDirection: 'asc' | 'desc' | '';
 	lastUsedMetric: string;
+	perCollectionSort: boolean;
+	collectionSortStates: Record<string, CollectionSortState>;
 	showcaseSortStates: Record<string, ShowcaseSortState>;
 	softCacheDays: number;
 	hardCacheDays: number;
@@ -60,6 +77,8 @@ const DEFAULT_SETTINGS: PluginSettings = {
 	enabledMetrics: {},
 	sortDirection: '',
 	lastUsedMetric: '',
+	perCollectionSort: false,
+	collectionSortStates: {},
 	showcaseSortStates: {},
 	softCacheDays: 30,
 	hardCacheDays: 120,
@@ -118,14 +137,13 @@ export async function initSettings(): Promise<void> {
 		if (settingsJson) {
 			const res: BackendResponse<PluginSettings> = JSON.parse(settingsJson);
 			if (res.success && res.data) {
-				const rawShowcaseStates = res.data.showcaseSortStates;
+				const normalizeMap = <T,>(raw: unknown): Record<string, T> =>
+					raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, T>) : {};
 				cachedSettings = {
 					...DEFAULT_SETTINGS,
 					...res.data,
-					showcaseSortStates:
-						rawShowcaseStates && typeof rawShowcaseStates === 'object' && !Array.isArray(rawShowcaseStates)
-							? rawShowcaseStates
-							: {},
+					collectionSortStates: normalizeMap<CollectionSortState>(res.data.collectionSortStates),
+					showcaseSortStates: normalizeMap<ShowcaseSortState>(res.data.showcaseSortStates),
 				};
 				setLoggingEnabled(cachedSettings.enableLogging);
 			} else {

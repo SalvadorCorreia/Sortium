@@ -74,26 +74,38 @@ local ok, err = pcall(function()
 		main.on_frontend_loaded()
 	end)
 
-	run_test("stream registry exposes native and supportsNonSteam metadata", function()
+	run_test("stream registry exposes native, derived, defaultEnabled, and supportsNonSteam metadata", function()
 		local res = json.decode(GetAvailableStreams())
-		assert(res.success and #res.data == 3)
-		assert(res.data[1].id == "steam" and res.data[1].native == true)
+		assert(res.success and #res.data == 4)
+		assert(res.data[1].id == "steam" and res.data[1].native == true and res.data[1].defaultEnabled == true)
 		assert(res.data[2].id == "hltb" and res.data[2].native == false and res.data[2].supportsNonSteam == true)
 		assert(res.data[3].id == "sh" and res.data[3].native == false and res.data[3].supportsNonSteam == false)
-		assert(registry.by_id["hltb"] ~= nil and registry.by_id["sh"] ~= nil)
+		assert(res.data[4].id == "calc" and res.data[4].derived == true and res.data[4].defaultEnabled == false)
+		assert(res.data[4].metrics[1].sourceStream == "hltb")
+		assert(type(res.data[4].metrics[1].description) == "string" and #res.data[4].metrics[1].description > 0)
+		assert(registry.by_id["hltb"] ~= nil and registry.by_id["sh"] ~= nil and registry.by_id["calc"] ~= nil)
 	end)
 
-	run_test("settings defaults leave sortDirection empty and persist updates atomically", function()
+	run_test("settings defaults leave sortDirection empty, disable opt-in streams, and persist updates atomically", function()
 		local initial = json.decode(GetSettings())
 		assert(initial.success)
 		assert(initial.data.sortDirection == "")
 		assert(initial.data.lastUsedMetric == "")
+		assert(initial.data.perCollectionSort == false)
+		assert(initial.data.enabledStreams.hltb == true)
+		assert(initial.data.enabledStreams.calc == false)
+		assert(type(initial.data.collectionSortStates) == "table")
 
 		local saved = json.decode(SaveSettings(json.encode({
 			enabledStreams = { steam = true, hltb = true, sh = false },
 			enabledMetrics = initial.data.enabledMetrics,
 			sortDirection = "desc",
 			lastUsedMetric = "hltb_main",
+			perCollectionSort = true,
+			collectionSortStates = {
+				["uc-backlog"] = { metric = "hltb_main", sortDirection = "asc" },
+				["type-games"] = { metric = "", sortDirection = "desc", nativeSortBy = 5 },
+			},
 			showcaseSortStates = { ["1"] = { metric = "hltb_main", sortDirection = "asc" } },
 			softCacheDays = 15,
 			hardCacheDays = 60,
@@ -104,6 +116,9 @@ local ok, err = pcall(function()
 		local reloaded = json.decode(GetSettings())
 		assert(reloaded.data.sortDirection == "desc")
 		assert(reloaded.data.lastUsedMetric == "hltb_main")
+		assert(reloaded.data.perCollectionSort == true)
+		assert(reloaded.data.collectionSortStates["uc-backlog"].metric == "hltb_main")
+		assert(reloaded.data.collectionSortStates["type-games"].nativeSortBy == 5)
 		assert(reloaded.data.showcaseSortStates["1"].sortDirection == "asc")
 		assert(settings.merge_defaults({ sortDirection = "asc" }).sortDirection == "asc")
 	end)

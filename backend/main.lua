@@ -55,7 +55,7 @@ end
 --- Removes all chunked cache files from memory and the filesystem.
 function ClearCache()
 	for _, stream in ipairs(registry) do
-		if not stream.native then
+		if not stream.native and not stream.derived then
 			cache.clear_stream(stream.id)
 		end
 	end

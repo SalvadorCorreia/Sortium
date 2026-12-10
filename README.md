@@ -9,6 +9,7 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 *   **Native Dropdown & Shelf Integration:** Sort collections directly from Steam's native **Sort By** dropdown menu with automatic section dividers (shelves), ascending/descending direction toggling for both custom and built-in Steam sorts, and the ability to hide unwanted default sort options.
 *   **HowLongToBeat Sorting:** Sort visible games by Main Story, Main + Extras, Completionist, or All Styles timeframes, including non-Steam shortcuts. Primary lookups use the Augmented Steam API (`api.augmentedsteam.com`) with an automatic direct HowLongToBeat fallback for non-Steam games and titles missing from Augmented Steam.
 *   **Steam Hunters Sorting:** Sort visible games by Median Time, Fastest Time, Hunter Points, SteamDB Rating, or Achievement count.
+*   **Arithmetic (Experimental, Opt-In):** Disabled by default in settings. Adds derived sorting metrics computed from your Steam playtime, Steam achievements, and cached HLTB / Steam Hunters data — Main Story Remaining, Completionist Remaining, Estimated Completion Progress, Hunter Points / Hour, and Achievements / Hour — with achievement counts and Done / Past Estimate states right on the capsules and shelves.
 
 ## Usage
 
@@ -23,6 +24,7 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 
 Sortium provides several customization options through the settings page. Users can customize:
 *   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options) and their individual metrics.
+*   **Sorting Behavior:** Optionally enable **Per-Collection Sort** so each Steam collection remembers its own sort option and direction independently instead of sharing one global sort.
 *   **Data Management:** Adjust Soft and Hard cache expiration days to control background data fetching. You can also manually Force Sync the library or clear the local cache.
 *   **Advanced & Debugging:** Toggle developer logging and view current internal states.
 
