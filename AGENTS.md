@@ -14,10 +14,10 @@ The `docs/` directory is the authoritative specification for Sortium. **Always r
 
 ## 2. Frontend/Backend Split & Two-Tier Caching Architecture
 Sortium enforces a strict boundary between data fetching (Backend) and presentation (Frontend), backed by a two-tier cache so the Steam client remains responsive and API rate limits are respected:
-- **Tier 1 — Lua Backend (`backend/*.lua`):** Persistent source of truth. Owns all external HTTP requests (`streams/http.lua`, `hltb.lua`, `sh.lua`), stream registration (`streams/registry.lua`), settings persistence (`settings.lua`), and chunked (`AppID % 100`) disk + in-memory caching (`cache.lua`).
+- **Tier 1 — Lua Backend (`backend/*.lua`):** Persistent source of truth. Owns all external HTTP requests (`streams/http.lua`, `hltb.lua`, `hltb_direct.lua`, `hltb_match.lua`, `sh.lua`), stream registration including derived streams (`streams/registry.lua`, `streams/calc.lua`), settings persistence (`settings.lua`), and chunked (`AppID % 100`) disk + in-memory caching (`cache.lua`).
   - **Atomic Disk Writes & Memory Sync:** Always write JSON via `.tmp` + `os.rename` and keep in-memory caches (`cache.lua`, `settings.lua`) synchronized with disk state.
   - **Decoupled Data Storage:** Never couple how data is fetched, parsed, or cached to logging or debug settings (`enableLogging`).
-- **Tier 2 — Frontend Memory Cache & Queue (`frontend/`):** Runs inside the Steam client UI, reads user settings and native `appStore` state, and injects into Steam's native collection components (`utils/injectors.tsx`).
+- **Tier 2 — Frontend Memory Cache & Queue (`frontend/`):** Runs inside the Steam client UI, reads user settings, native `appStore` state, and `appAchievementProgressCache`, and injects into Steam's native collection components (`utils/injectors.tsx`).
   - **Instant UI Resolution & Negative Caching (`services/queue.ts`):** UI components read synchronously from `queueService` memory cache. Missing data is batch-loaded from Lua or queued for background fetching; transient failures/404s use fallback/negative caching (`ERROR_CACHE`) to prevent hammering endpoints.
   - **IPC Pagination & Throttling:** Batch IPC reads/writes in chunks of 100 AppIDs (`GetCacheBatch`, `AppendToCache`). Respect stream `delay` and HTTP `429`/`503` `Retry-After` headers.
 

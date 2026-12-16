@@ -13,22 +13,28 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 
 ## Usage
 
-1. Navigate to any Collection in your Steam Library.
+1. Navigate to any Collection or Library Home shelf in your Steam Library.
 2. Open the native **Sort By** dropdown menu to select your preferred Sortium or Steam sort option.
 3. Click the arrow icon next to the dropdown to toggle between ascending and descending order.
 
-![Sortium Collection View](screenshots/2026-11-02-180444.png)
-![Sortium Sort By Dropdown](screenshots/2026-11-02-180527.png)
+![Sortium Sort By Dropdown](screenshots/sort-dropdown.png)
+
+![Sortium Library Home Shelves](screenshots/home-shelves.png)
+
+![Sortium Arithmetic Collection View](screenshots/collection-arithmetic.png)
 
 ## Configuration Options
 
 Sortium provides several customization options through the settings page. Users can customize:
-*   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options) and their individual metrics.
+*   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options and the opt-in **Arithmetic (Experimental)** stream) and their individual metrics. Arithmetic includes a collapsible **Show calculation details** panel explaining each metric's formula.
 *   **Sorting Behavior:** Optionally enable **Per-Collection Sort** so each Steam collection remembers its own sort option and direction independently instead of sharing one global sort.
 *   **Data Management:** Adjust Soft and Hard cache expiration days to control background data fetching. You can also manually Force Sync the library or clear the local cache.
 *   **Advanced & Debugging:** Toggle developer logging and view current internal states.
 
-![Sortium Settings](screenshots/2026-11-02-180554.png)
+![Sortium Settings — Data Streams & Metrics](screenshots/settings-streams.png)
+
+![Sortium Settings — Sorting Behavior](screenshots/settings-sorting-behavior.png)
+
 ## Prerequisites
 
 *   Steam Desktop Client
@@ -42,10 +48,12 @@ Sortium provides several customization options through the settings page. Users 
 
 ### Manual Installation (Dev Build)
 
-1. Download the latest release from GitHub.
-2. Extract the contents into your Millennium plugins directory.
-3. Enable the plugin in the Millennium settings.
-4. Restart Steam.
+The GitHub repository contains source files rather than pre-built release bundles. To install directly from source (requires [Node.js](https://nodejs.org/) and `pnpm`):
+
+1. Clone or download the repository from GitHub.
+2. Run `pnpm install && pnpm run build` to compile the frontend bundle into `.millennium/Dist/`.
+3. Copy the built plugin directory into your Millennium `plugins/` folder.
+4. Enable the plugin in the Millennium settings and restart Steam.
 
 ## Rate Limits and Force Sync
 
