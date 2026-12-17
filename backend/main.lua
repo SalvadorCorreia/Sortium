@@ -22,7 +22,7 @@ local AVAILABLE_STREAMS_JSON = json.encode({
 --- Consumes a JSON string containing stream_id and app_ids, returning cached records.
 function GetCacheBatch(args_json)
 	local ok, args = pcall(json.decode, args_json)
-	if not ok or not args.stream_id or not args.app_ids then
+	if not ok or type(args) ~= "table" or not args.stream_id or type(args.app_ids) ~= "table" then
 		return json.encode({ success = false, error = "Invalid arguments or malformed JSON string" })
 	end
 
@@ -38,7 +38,7 @@ end
 --- Consumes a JSON string with stream_id and new_data, returning a JSON status object.
 function AppendToCache(args_json)
 	local ok, args = pcall(json.decode, args_json)
-	if not ok or not args.stream_id or not args.new_data then
+	if not ok or type(args) ~= "table" or not args.stream_id or type(args.new_data) ~= "table" then
 		return json.encode({ success = false, error = "Invalid arguments or malformed JSON string" })
 	end
 
@@ -70,7 +70,7 @@ end
 --- Consumes a JSON string with stream_id and app_id, returning a JSON response with parsed data.
 function FetchStreamData(args_json)
 	local ok, args = pcall(json.decode, args_json)
-	if not ok or not args.stream_id or not args.app_id then
+	if not ok or type(args) ~= "table" or not args.stream_id or not args.app_id then
 		return json.encode({ success = false, error = "Invalid arguments" })
 	end
 
@@ -111,7 +111,7 @@ end
 --- Atomically overwrites the local settings.json file on disk.
 function SaveSettings(settings_json)
 	local ok, new_settings = pcall(json.decode, settings_json)
-	if not ok then
+	if not ok or type(new_settings) ~= "table" then
 		logger:error("Failed to decode settings JSON from frontend")
 		return json.encode({ success = false, error = "Invalid JSON provided" })
 	end

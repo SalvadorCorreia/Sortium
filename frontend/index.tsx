@@ -8,6 +8,7 @@ import { queueService } from './services/queue';
 let isDismounted = false;
 
 async function OnPopupCreation(popup: any) {
+	if (isDismounted) return;
 	if (popup.m_strName === 'SP Desktop_uid0') {
 		injectNativeSortingDropdown();
 		if (getAvailableStreams().length === 0) {

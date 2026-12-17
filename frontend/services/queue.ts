@@ -131,6 +131,10 @@ class QueueService {
 		return this.revision;
 	}
 
+	/**
+	 * Subscribes a listener callback invoked whenever cache or queue state changes.
+	 * Consumes a zero-argument callback and returns an unsubscribe function.
+	 */
 	public subscribe(fn: () => void): () => void {
 		this.listeners.add(fn);
 		return () => {
@@ -149,6 +153,12 @@ class QueueService {
 	public dismount() {
 		this.isDismounted = true;
 		this.listeners.clear();
+		for (const streamId of Object.keys(this.saveTimers)) {
+			if (this.saveTimers[streamId]) {
+				clearTimeout(this.saveTimers[streamId]);
+				this.saveTimers[streamId] = null;
+			}
+		}
 		for (const streamId of Object.keys(this.pendingSaves)) {
 			void this.flushSaves(streamId);
 		}
@@ -249,7 +259,7 @@ class QueueService {
 	 * Returns the count of newly queued games and total games evaluated.
 	 */
 	public async enqueue(appIds: number[], streamOrMetric: string): Promise<{ queued: number; total: number }> {
-		const streamId = (streamOrMetric.includes('_') ? streamOrMetric.split('_')[0] : streamOrMetric) || 'hltb';
+		const streamId = streamOrMetric.includes('_') ? streamOrMetric.split('_')[0] || '' : streamOrMetric;
 		if (!this.isFetchableStream(streamId)) {
 			return { queued: 0, total: appIds.length };
 		}
@@ -342,6 +352,11 @@ class QueueService {
 							queuedCount++;
 						}
 					}
+				} else {
+					for (const id of batch) {
+						this.pushToQueue(streamId, id, true);
+						queuedCount++;
+					}
 				}
 			} catch (e) {
 				logger.error(`QueueService [${streamId}]: GetCacheBatch failed`, e);
@@ -400,6 +415,7 @@ class QueueService {
 				entry.state = 'ERROR_CACHE';
 				entry.data = null;
 				entry.fetchedAt = now;
+				entry.failCount = 0;
 				this.batchSave(streamId, appId, { data: null, fetchedAt: now, error: true });
 			}
 		} else {

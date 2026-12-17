@@ -65,8 +65,12 @@ local function save_chunk(stream_id, chunk_id, data)
 	file:write(json.encode(data))
 	file:close()
 
-	os.remove(path)
+	-- Try atomic POSIX rename first; remove target and retry for Windows compatibility.
 	local success, rename_err = os.rename(tmp_path, path)
+	if not success then
+		os.remove(path)
+		success, rename_err = os.rename(tmp_path, path)
+	end
 	if not success then
 		logger:error("Failed to rename temporary cache chunk file: " .. tostring(rename_err))
 		return false

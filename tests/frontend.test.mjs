@@ -34,6 +34,7 @@ let savedDiskSettings = {
 };
 let failNextSave = false;
 let failAllSaves = false;
+let failNextCacheBatch = false;
 let saveCalls = 0;
 const fetchPayloads = [];
 const cachedDiskData = {
@@ -104,6 +105,10 @@ const rpcHandlers = {
 		return JSON.stringify({ success: true });
 	},
 	GetCacheBatch: async ({ args_json }) => {
+		if (failNextCacheBatch) {
+			failNextCacheBatch = false;
+			return JSON.stringify({ success: false, error: 'simulated cache batch error' });
+		}
 		const { app_ids } = JSON.parse(args_json);
 		const data = {};
 		for (const id of app_ids) {
@@ -152,12 +157,12 @@ class MockSortingDropDown {
 	}
 }
 
-class MockCapsuleClass {
-	BHasVerticalCapsule() {}
-}
+const MockUnrelatedMemo = {
+	type: () => ({ type: 'div', props: { children: 'unrelated-redux-connect' } }),
+};
 
-const MockCapsuleMemo = {
-	type: () => ({ type: 'div', props: { children: [{ type: 'img' }, { type: 'span' }] } }),
+const MockSortMetricMemo = {
+	type: (props) => (typeof props?.sortByType === 'number' && props.sortByType !== 1 ? { type: 'div', props: { children: 'native' } } : null),
 };
 
 function makePatch(obj, prop, fn, mode) {
@@ -176,8 +181,8 @@ function makePatch(obj, prop, fn, mode) {
 
 function makeShowcaseElements() {
 	return [
-		{ props: { children: { props: { children: { props: { app: { appid: 440, sort_as: 'aaa' }, bHidePortrait: false } } } } } },
-		{ props: { children: { props: { children: { props: { app: { appid: 620, sort_as: 'bbb' }, bHidePortrait: false } } } } } },
+		{ props: { children: { props: { children: { props: { app: { appid: 440, sort_as: 'aaa' }, sortByType: 1, bHidePortrait: false } } } } } },
+		{ props: { children: { props: { children: { props: { app: { appid: 620, sort_as: 'bbb' }, sortByType: 1, bHidePortrait: false } } } } } },
 	];
 }
 
@@ -235,7 +240,10 @@ before(async () => {
 				findModuleExport: (pred) => (pred(MockSortingDropDown) ? MockSortingDropDown : null),
 				findModule: (pred) =>
 					[
-						{ CapsuleClass: MockCapsuleClass, TK: MockCapsuleMemo },
+						{
+							Wt: MockUnrelatedMemo,
+							__millennium_internal_LibraryItemSortMetric: MockSortMetricMemo,
+						},
 						{ LibraryItemBoxSubscript: 'sub-cls', LibraryItemBox: 'box-cls' },
 						{ IconButton: 'icon-btn-cls' },
 					].find(pred) || null,
@@ -454,6 +462,16 @@ describe('queue service', () => {
 		assert.equal(shortcutPayload.is_non_steam, true);
 		assert.equal(queueMod.queueService.getCachedData('hltb', 3500000001)?.story, 300);
 	});
+
+	test('falls back to fetch queue instead of wedging in BATCHING when GetCacheBatch returns success=false', async () => {
+		failNextCacheBatch = true;
+		const res = await queueMod.queueService.enqueue([730], 'hltb');
+		assert.equal(res.queued, 1);
+		assert.notEqual(queueMod.queueService.getEntryState('hltb', 730), 'BATCHING');
+
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(queueMod.queueService.getCachedData('hltb', 730)?.story, 300);
+	});
 });
 
 describe('native Steam injectors', () => {
@@ -493,7 +511,7 @@ describe('native Steam injectors', () => {
 		dd.render();
 		const vdom1 = dd.render();
 		assert.equal(getShowcaseAppId(els1[0]), 620);
-		assert.equal(els1[0].props.children.props.children.props._sortiumMetric, 'hltb_main');
+		assert.equal(els1[0].props.children.props.children.props.sortByType, 'hltb_main');
 		assert.equal(w0Current.pendingProps._sortiumBustMemo, true);
 		w0Current.memoizedProps = w0Current.pendingProps;
 
@@ -531,15 +549,16 @@ describe('native Steam injectors', () => {
 				],
 			},
 		];
+		const gridFiber = {
+			pendingProps: {
+				appOverviews: [{ appid: 440 }, { appid: 620 }],
+				childSections: sections,
+				eSortBy: 1,
+			},
+		};
 		ddCol._reactInternals = {
 			return: {
-				sibling: {
-					pendingProps: {
-						appOverviews: [{ appid: 440 }, { appid: 620 }],
-						childSections: sections,
-						eSortBy: 1,
-					},
-				},
+				sibling: gridFiber,
 				alternate: null,
 			},
 		};
@@ -547,37 +566,45 @@ describe('native Steam injectors', () => {
 		const colVdom = ddCol.render();
 		assert.equal(sections[0].subSectionName, 'Over 10 Hours');
 		assert.equal(sections[1].subSectionName, 'Over 1 Hour');
+		assert.equal(gridFiber.pendingProps.eSortBy, 'hltb_main');
 
 		colVdom.props.children[2].props.onToggle();
 		ddCol.render();
 		assert.equal(sections[0].subSectionName, 'Over 1 Hour');
+		assert.equal(gridFiber.pendingProps.eSortBy, 'hltb_main');
 
-		const customBadge = MockCapsuleMemo.type({
+		const onClick = () => {};
+		const customBadge = MockSortMetricMemo.type({
+			id: 'metric-620',
 			context: 1,
 			app: { appid: 620 },
-			_sortiumMetric: 'hltb_main',
-			bShowFriendsAsIcons: true,
+			sortByType: 'hltb_main',
+			onClick,
 		});
-		assert.equal(customBadge.props.children.length, 3);
-		assert.equal(customBadge.props.children[1].props.children, '10.0 hrs');
+		assert.equal(customBadge.type, 'div');
+		assert.equal(customBadge.props.id, 'metric-620');
+		assert.equal(customBadge.props.className, 'sub-cls');
+		assert.equal(customBadge.props.onClick, onClick);
+		assert.equal(customBadge.props.children, '10.0 hrs');
 
 		// Derived calc metric routes through its sourceStream (hltb), subtracts playtime (600 - 420 = 180m = ~3.0 hrs), and appends achievement count.
-		const derivedBadge = MockCapsuleMemo.type({
+		const derivedBadge = MockSortMetricMemo.type({
 			context: 1,
 			app: { appid: 620 },
-			_sortiumMetric: 'calc_story_remaining',
-			bShowFriendsAsIcons: true,
+			sortByType: 'calc_story_remaining',
 		});
-		assert.equal(derivedBadge.props.children.length, 3);
-		assert.equal(derivedBadge.props.children[1].props.children, '~3.0 hrs (30/40)');
+		assert.equal(derivedBadge.props.children, '~3.0 hrs (30/40)');
 
-		const nativeBadge = MockCapsuleMemo.type({
-			context: 1,
-			app: { appid: 620 },
-			_sortiumMetric: '',
-			bShowFriendsAsIcons: true,
-		});
-		assert.equal(nativeBadge.props.children.length, 2);
+		// Native numeric sortByType and non-collection contexts pass through untouched.
+		const nativeAlpha = MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: 1 });
+		assert.equal(nativeAlpha, null);
+		const nativePlaytime = MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: 4 });
+		assert.equal(nativePlaytime.props.children, 'native');
+		const nonCollection = MockSortMetricMemo.type({ context: 2, app: { appid: 620 }, sortByType: 'hltb_main' });
+		assert.equal(nonCollection, null);
+
+		// Unrelated memo components in the same ESM chunk must never be patched.
+		assert.equal(MockUnrelatedMemo.type({ context: 1, app: { appid: 620 }, sortByType: 'hltb_main' }).props.children, 'unrelated-redux-connect');
 
 		const ddStorage = new MockSortingDropDown();
 		ddStorage.props = { initialValue: 1, onSortChangeCallback: () => {} };
@@ -644,20 +671,21 @@ describe('native Steam injectors', () => {
 					],
 				},
 			];
+			const gridFiber = {
+				pendingProps: {
+					appOverviews: [{ appid: 440 }, { appid: 620 }],
+					childSections: sections,
+					eSortBy: initialSortBy,
+				},
+			};
 			dd._reactInternals = {
 				return: {
-					sibling: {
-						pendingProps: {
-							appOverviews: [{ appid: 440 }, { appid: 620 }],
-							childSections: sections,
-							eSortBy: initialSortBy,
-						},
-					},
+					sibling: gridFiber,
 					alternate: null,
 					return: { pendingProps: { strCollectionId: collectionId } },
 				},
 			};
-			return { dd, sections };
+			return { dd, sections, gridFiber };
 		};
 
 		await settingsMod.saveSettings({
@@ -675,9 +703,10 @@ describe('native Steam injectors', () => {
 			vdomA1.props.children[1].props.onChange({ data: 'hltb_main', defaultDir: 'desc' });
 			colA.dd.render();
 			assert.equal(colA.sections[0].subSectionName, 'Over 10 Hours');
+			assert.equal(colA.gridFiber.pendingProps.eSortBy, 'hltb_main');
 			assert.equal(
-				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
-				3,
+				MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: colA.gridFiber.pendingProps.eSortBy }).props.children,
+				'10.0 hrs',
 			);
 
 			const colB = makeCollectionDropdown('type-games', 5);
@@ -686,9 +715,10 @@ describe('native Steam injectors', () => {
 			vdomB1.props.children[1].props.onChange({ data: 5 });
 			colB.dd.render();
 			assert.equal(settingsMod.getSettings().collectionSortStates['type-games'].nativeSortBy, 5);
+			assert.equal(colB.gridFiber.pendingProps.eSortBy, 5);
 			assert.equal(
-				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
-				2,
+				MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: colB.gridFiber.pendingProps.eSortBy }).props.children,
+				'native',
 			);
 
 			// Navigating back to Collection B while Steam is still on eSortBy=1 restores nativeSortBy=5.
@@ -707,9 +737,10 @@ describe('native Steam injectors', () => {
 			colC.dd.render();
 			colC.dd.render();
 			assert.equal(colC.sections[0].subSectionName, 'A');
+			assert.equal(colC.gridFiber.pendingProps.eSortBy, 1);
 			assert.equal(
-				MockCapsuleMemo.type({ context: 1, app: { appid: 620 }, bShowFriendsAsIcons: false }).props.children.length,
-				2,
+				MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: colC.gridFiber.pendingProps.eSortBy }),
+				null,
 			);
 		} finally {
 			await settingsMod.saveSettings({

@@ -14,17 +14,17 @@ pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & Ho
 ## Suite Layout
 
 - [`tests/backend.lua`](../tests/backend.lua) — Runs directly with `lua` using isolated temp directories and mocked `http`/`millennium` modules. Covers:
-  - Stream registry metadata serialization (`native`, `supportsNonSteam`).
-  - Settings defaults, user-setting preservation, and atomic disk persistence.
-  - External stream parsing (`hltb.lua`, `sh.lua`) and `http.lua` `429` + `Retry-After` handling.
+  - Lifecycle hooks (`on_load`/`on_frontend_loaded`) and stream registry metadata serialization (`native`, `derived`, `defaultEnabled`, `supportsNonSteam`, `sourceStream`).
+  - Settings defaults (including opt-in streams disabled by default), user-setting preservation, and atomic disk persistence.
+  - External stream parsing (`hltb.lua`, `sh.lua`), Hybrid HLTB title matching/routing (`hltb_match.lua`, `hltb_direct.lua`), and `http.lua` `429` + `Retry-After` handling.
   - Chunked cache persistence and stream-agnostic non-destructive merging (`cache.lua`).
   - Full `backend/main.lua` IPC surface (`GetAvailableStreams`, `GetSettings`, `SaveSettings`, `FetchStreamData`, `AppendToCache`, `GetCacheBatch`, `ClearCache`).
 - [`tests/hltb_live.lua`](../tests/hltb_live.lua) — Live network smoke check (also run weekly by `.github/workflows/hltb-monitor.yml`) exercising `backend/streams/hltb.lua` against Augmented Steam and direct `howlongtobeat.com` discovery/search.
 - [`tests/frontend.test.mjs`](../tests/frontend.test.mjs) — Compiles the real `frontend/` TypeScript modules into a temporary directory and runs behavioral tests via Node's built-in `node:test`. Covers:
-  - Pure sorting, filtering, tie-breaking, and formatting (`sorting.ts`).
+  - Pure sorting, filtering, tie-breaking, badge/section formatting, and achievement-aware Arithmetic calculations (`sorting.ts`).
   - Settings pub/sub and concurrent rollback protection (`settings.ts`).
-  - Non-Steam shortcut skipping, zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
-  - Library Home showcase & Collection View fiber syncing, React 18 double-buffered `W0` memo busting, live-fiber fallback priority, Asc/Desc toggling, capsule badges, and `Settings -> Storage` exclusion (`injectors.tsx`).
+  - Non-Steam shortcut skipping (`sh`) vs. `display_name` forwarding (`hltb`), zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
+  - Library Home showcase & Collection View fiber syncing, React 18 double-buffered showcase header memo busting, live-fiber fallback priority, Asc/Desc toggling, `LibraryItemSortMetric` capsule badges (including multi-memo ESM chunk isolation), `Settings -> Storage` exclusion, failed `SaveSettings` rollback-loop guard, and Per-Collection Sort isolation (`injectors.tsx`).
 
 ## When to Add Tests
 
