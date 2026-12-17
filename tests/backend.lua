@@ -9,6 +9,7 @@ local json = require("helpers.json")
 
 -- Millennium runtime mocks
 local ready_called = false
+local allow_logger_errors = false
 local http_responder = function()
 	return { status = 404, body = "", headers = {} }
 end
@@ -28,7 +29,9 @@ package.preload["logger"] = function()
 		info = function() end,
 		warn = function() end,
 		error = function(_, msg)
-			error("unexpected logger:error: " .. tostring(msg))
+			if not allow_logger_errors then
+				error("unexpected logger:error: " .. tostring(msg))
+			end
 		end,
 	}
 end
@@ -354,6 +357,17 @@ local ok, err = pcall(function()
 		local during_cooldown = hltb_direct.fetch_by_name("Dispatch")
 		assert(during_cooldown.error and during_cooldown.status == 429 and #calls == 1, "cooldown must block extra requests")
 		hltb_direct.reset_state()
+	end)
+
+	run_test("IPC endpoints reject non-object JSON payloads cleanly without throwing", function()
+		allow_logger_errors = true
+		for _, bad_json in ipairs({ "null", "123", '"hello"' }) do
+			assert(not json.decode(GetCacheBatch(bad_json)).success)
+			assert(not json.decode(AppendToCache(bad_json)).success)
+			assert(not json.decode(FetchStreamData(bad_json)).success)
+			assert(not json.decode(SaveSettings(bad_json)).success)
+		end
+		allow_logger_errors = false
 	end)
 
 	main.on_unload()
