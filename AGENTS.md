@@ -6,11 +6,11 @@ This document defines the architecture, invariants, and workflow for **Sortium**
 The `docs/` directory is the authoritative specification for Sortium. **Always read and follow the relevant `docs/` files before designing or editing code:**
 - [`docs/millennium-imports.md`](docs/millennium-imports.md) — **Read first before building UI or hooks.** Complete index of `@steambrew/client` and `millennium` Lua APIs so you never reinvent framework primitives.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Two-tier cache, chunk hashing (`AppID % 100`), LIFO/FIFO queue worker, and rate-limit recovery pipeline.
-- [`docs/ARCHITECTURE_NATIVE.md`](docs/ARCHITECTURE_NATIVE.md) — Empirically verified Steam Webpack/React/MobX hooking architecture (`SortingDropDown`, collection `childSections`, Library Home showcase `childElements`, capsule badges).
+- [`docs/ARCHITECTURE_NATIVE.md`](docs/ARCHITECTURE_NATIVE.md) — Empirically verified Steam ESM/React/MobX hooking architecture (`SortingDropDown`, collection `childSections`, Library Home showcase `childElements`, `LibraryItemSortMetric` capsule badges).
 - [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) — Concise 1–3 sentence docstrings, "why, not what" comments, coding anti-patterns, and Millennium Store review compliance. **Follow every rule here strictly.**
 - [`docs/TESTING.md`](docs/TESTING.md) — Zero-dependency backend (`lua`) and frontend (`node:test`) regression suites and test-first workflow.
 - [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) — Conventional Commits (`feat|fix|docs|refactor|test|ci|chore` with scope `frontend|backend|infra`).
-- [`dev/frontend_helper.md`](dev/frontend_helper.md) — Console scanners (`FindSteamHash`, `FindSteamClass`, `OptimizeModuleQueries`, `FindSteamMethods`) for inspecting Steam Webpack modules.
+- [`dev/frontend_helper.md`](dev/frontend_helper.md) — Console scanners (`FindSteamHash`, `FindSteamClass`, `OptimizeModuleQueries`, `FindSteamMethods`, `ListMillenniumInternals`) for inspecting Steam ESM chunks and CSS class maps via `window.MILLENNIUM_API`.
 
 ## 2. Frontend/Backend Split & Two-Tier Caching Architecture
 Sortium enforces a strict boundary between data fetching (Backend) and presentation (Frontend), backed by a two-tier cache so the Steam client remains responsive and API rate limits are respected:
@@ -24,10 +24,11 @@ Sortium enforces a strict boundary between data fetching (Backend) and presentat
 ## 3. Steam UI & `@steambrew/client` Rules
 Work *with* Steam Millennium and Steam's native React tree, never against them:
 - **Use `@steambrew/client` Patchers:** Always use `beforePatch`, `afterPatch`, or `replacePatch` and store `Patch` handles for `.unpatch()` on dismount. Never monkey-patch JavaScript built-ins (e.g., `Array.prototype`) or global data models (`AppOverview.prototype`).
-- **Cache `findModule*` Lookups Once:** Resolve Webpack modules and CSS class hashes once at module scope (`resolveSteamModules`). Never call `findModule` or `findModuleExport` inside React components or render loops.
+- **Cache `findModule*` Lookups Once:** Resolve Steam ESM modules, `__millennium_internal_*` hooks, and CSS class hashes once at module scope (`resolveSteamModules`). Never call `findModule` or `findModuleExport` inside React components or render loops.
 - **Mutate VDOM In Place Over `cloneElement`:** Steam runs production React where VDOM `props` and `children` arrays are mutable. Inside `replacePatch`/`afterPatch`, mutate props/children in place instead of calling `React.cloneElement`.
-- **Respect Webpack, MobX, and React 18 Fiber Invariants:**
-  - Webpack 5 module export getters are non-configurable; only patch class `.prototype` methods or `React.memo.type`.
+- **Respect ESM Bundle, MobX, and React 18 Fiber Invariants:**
+  - ESM module namespace exports are read-only/non-configurable getters; only patch class `.prototype` methods or `React.memo.type`.
+  - Steam's ESM bundle merges the Library UI into one large chunk (10,000+ exports, hundreds of `React.memo` components). Never locate a target by grabbing the first export matching a generic shape (e.g., `typeof v.type === 'function'`); use unique predicates or Millennium's `__millennium_internal_*` hooks (such as `__millennium_internal_LibraryItemSortMetric`).
   - MobX `@observer` lazily defines a non-configurable `this.render` on first render; intercept that initial `Object.defineProperty` when patching `@observer` class prototypes.
   - React 18 double-buffers Fibers (`current` vs `alternate`); inspect both when walking `_reactInternals` during render.
 

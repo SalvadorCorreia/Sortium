@@ -24,7 +24,7 @@ pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & Ho
   - Pure sorting, filtering, tie-breaking, badge/section formatting, and achievement-aware Arithmetic calculations (`sorting.ts`).
   - Settings pub/sub and concurrent rollback protection (`settings.ts`).
   - Non-Steam shortcut skipping (`sh`) vs. `display_name` forwarding (`hltb`), zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
-  - Library Home showcase & Collection View fiber syncing, React 18 double-buffered `W0` memo busting, live-fiber fallback priority, Asc/Desc toggling, capsule badges, `Settings -> Storage` exclusion, failed `SaveSettings` rollback-loop guard, and Per-Collection Sort isolation (`injectors.tsx`).
+  - Library Home showcase & Collection View fiber syncing, React 18 double-buffered showcase header memo busting, live-fiber fallback priority, Asc/Desc toggling, `LibraryItemSortMetric` capsule badges (including multi-memo ESM chunk isolation), `Settings -> Storage` exclusion, failed `SaveSettings` rollback-loop guard, and Per-Collection Sort isolation (`injectors.tsx`).
 
 ## When to Add Tests
 
