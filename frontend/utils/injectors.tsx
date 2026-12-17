@@ -8,14 +8,13 @@ import { queueService } from '../services/queue';
 import { logger } from '../services/logger';
 
 let cachedSortingDropdownClass: any = null;
-let cachedCapsuleMemo: any = null;
+let cachedSortMetricMemo: any = null;
 let cachedSubscriptClass: string | undefined;
 let cachedIconButtonClass: string | undefined;
 
 const activePatches: Patch[] = [];
 const patchedSortingDropdownInstances = new Set<any>();
 const autoClearedMetrics = new Set<string>();
-let activeCollectionMetric = '';
 let unsubscribeNativeDropdownSettings: (() => void) | null = null;
 let unsubscribeNativeQueueUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -38,15 +37,11 @@ function resolveSteamModules(): void {
 			(e: any) => typeof e === 'function' && e.prototype?.OnChange && e.toString().includes('onSortChangeCallback'),
 		);
 	}
-	if (!cachedCapsuleMemo) {
-		const capsuleModule = findModule((m) =>
-			Object.values(m).some((v: any) => typeof v === 'function' && v.prototype?.BHasVerticalCapsule),
-		);
-		cachedCapsuleMemo =
-			capsuleModule &&
-			(Object.values(capsuleModule).find(
-				(v: any) => typeof v === 'object' && v !== null && typeof v.type === 'function',
-			) as any);
+	if (!cachedSortMetricMemo) {
+		// Steam's ESM bundle merges Library UI into one large chunk, so resolve Millennium's dedicated internal hook for LibraryItemSortMetric.
+		cachedSortMetricMemo = findModule(
+			(m) => m.__millennium_internal_LibraryItemSortMetric,
+		)?.__millennium_internal_LibraryItemSortMetric;
 	}
 	if (!cachedSubscriptClass) {
 		cachedSubscriptClass = findModule((m) => m.LibraryItemBoxSubscript && m.LibraryItemBox)?.LibraryItemBoxSubscript;
@@ -58,7 +53,7 @@ function resolveSteamModules(): void {
 
 function markShowcaseHeaderMemoBust(fiber: any): void {
 	// Stamp both current and workInProgress pendingProps so whichever fiber commits retains
-	// _sortiumBustMemo and prevents React.memo (W0) from bailing out when parent sc re-renders.
+	// _sortiumBustMemo and prevents the showcase header React.memo from bailing out when its parent re-renders.
 	if (fiber?.pendingProps && typeof fiber.pendingProps === 'object') {
 		fiber.pendingProps._sortiumBustMemo = true;
 	}
@@ -220,12 +215,13 @@ function syncShowcaseGridElements(
 
 	const headerElements: any[] = [];
 	const appWrappers: { appid: number; sort_as?: string; el: any; innerProps: any }[] = [];
+	const nextSortBy = activeMetric || nativeSortBy;
 
 	for (const el of childElements) {
 		const innerProps = el?.props?.children?.props?.children?.props;
 		const app = innerProps?.app;
 		if (typeof app?.appid === 'number') {
-			innerProps._sortiumMetric = activeMetric;
+			innerProps.sortByType = nextSortBy;
 			appWrappers.push({ appid: app.appid, sort_as: app.sort_as, el, innerProps });
 		} else {
 			headerElements.push(el);
@@ -290,6 +286,14 @@ function syncCollectionGridSections(
 	nativeSortBy: number,
 ): number[] {
 	const gridProps = zeFiber?.pendingProps ?? zeFiber?.memoizedProps;
+	const nextSortBy = activeMetric || nativeSortBy;
+	if (zeFiber?.pendingProps && typeof zeFiber.pendingProps === 'object') {
+		zeFiber.pendingProps.eSortBy = nextSortBy;
+	}
+	if (zeFiber?.alternate?.pendingProps && typeof zeFiber.alternate.pendingProps === 'object') {
+		zeFiber.alternate.pendingProps.eSortBy = nextSortBy;
+	}
+
 	const rawOverviews = gridProps?.appOverviews;
 	const appIds: number[] = Array.isArray(rawOverviews) ? rawOverviews.map((app: any) => app.appid) : [];
 
@@ -462,13 +466,6 @@ function resolveTargetState(target: SortingTarget): ResolvedTargetState {
 	};
 }
 
-function resolveCapsuleMetric(props: any): string {
-	if (typeof props?._sortiumMetric === 'string') return props._sortiumMetric;
-	if (props?.bShowFriendsAsIcons) return '';
-	const settings = getSettings();
-	return settings.perCollectionSort ? activeCollectionMetric : settings.lastUsedMetric;
-}
-
 function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	const dropdownEl = vdom?.props?.children?.[1];
 	const target = findSortingTarget(instance);
@@ -499,10 +496,6 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		}
 	}
 
-	if (!isShowcase) {
-		activeCollectionMetric = activeMetric;
-	}
-
 	const restoredNativeSortBy =
 		usePerCollection &&
 		!activeMetric &&
@@ -516,9 +509,10 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		filteredOptions.find((opt) => opt.data === desiredSelection) || filteredOptions[0];
 	const resolvedSelection = resolvedOption?.data;
 
-	const fallbackSortBy = isShowcase ? target.showcase?.eSortBy : target.zeFiber?.pendingProps?.eSortBy;
+	const rawFallbackSortBy = isShowcase ? target.showcase?.eSortBy : target.zeFiber?.pendingProps?.eSortBy;
+	const fallbackSortBy = typeof rawFallbackSortBy === 'number' ? rawFallbackSortBy : 1;
 	const nativeSortBy =
-		typeof dropdownEl.props.selectedOption === 'number' ? dropdownEl.props.selectedOption : (fallbackSortBy ?? 1);
+		typeof dropdownEl.props.selectedOption === 'number' ? dropdownEl.props.selectedOption : fallbackSortBy;
 
 	const defaultDirection: 'asc' | 'desc' =
 		resolvedOption?.defaultDir || (resolvedSelection === 1 ? 'asc' : 'desc');
@@ -596,7 +590,7 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 }
 
 /**
- * Hooks Steam's native SortingDropDown and capsule components using @steambrew/client patchers to support Sortium metrics.
+ * Hooks Steam's native SortingDropDown and LibraryItemSortMetric components using @steambrew/client patchers to support Sortium metrics.
  * Takes no arguments and returns nothing.
  * Patches component methods in place and subscribes mounted collection views to settings and queue updates.
  */
@@ -607,7 +601,7 @@ export function injectNativeSortingDropdown() {
 		resolveSteamModules();
 
 		if (cachedSortingDropdownClass?.prototype) {
-			// Ensure SortingDropDown re-renders whenever Fe re-renders (e.g. when switching collections while eSortBy stays 1).
+			// Ensure SortingDropDown re-renders whenever the collection controller re-renders (e.g. when switching collections while eSortBy stays 1).
 			activePatches.push(
 				replacePatch(cachedSortingDropdownClass.prototype, 'shouldComponentUpdate', () => true),
 			);
@@ -642,17 +636,12 @@ export function injectNativeSortingDropdown() {
 			activePatches.push(renderPatch);
 		}
 
-		if (cachedCapsuleMemo?.type && cachedSubscriptClass) {
+		if (cachedSortMetricMemo?.type && cachedSubscriptClass) {
 			activePatches.push(
-				afterPatch(cachedCapsuleMemo, 'type', ([props]: [any], vdom: any) => {
-					const activeMetric = resolveCapsuleMetric(props);
+				afterPatch(cachedSortMetricMemo, 'type', ([props]: [any], vdom: any) => {
+					const activeMetric = typeof props?.sortByType === 'string' ? props.sortByType : '';
 					// Context 1 (InCollection) restricts subscript badges to collection grid and showcase capsules.
-					if (
-						!activeMetric ||
-						props?.context !== 1 ||
-						typeof props?.app?.appid !== 'number' ||
-						!Array.isArray(vdom?.props?.children)
-					) {
+					if (!activeMetric || props?.context !== 1 || typeof props?.app?.appid !== 'number') {
 						return vdom;
 					}
 
@@ -667,8 +656,11 @@ export function injectNativeSortingDropdown() {
 						appId,
 					);
 
-					vdom.props.children.splice(1, 0, <div className={cachedSubscriptClass}>{metricText}</div>);
-					return vdom;
+					return (
+						<div id={props.id} className={cachedSubscriptClass} onClick={props.onClick}>
+							{metricText}
+						</div>
+					);
 				}),
 			);
 		}
@@ -719,7 +711,6 @@ export function cleanupInjectors() {
 		}
 		patchedSortingDropdownInstances.clear();
 		autoClearedMetrics.clear();
-		activeCollectionMetric = '';
 	} catch (err) {
 		logger.warn('Failed to restore native dropdown patches cleanly:', err);
 	}
