@@ -67,8 +67,9 @@ local main = require("main")
 local cache = require("cache")
 local settings = require("settings")
 local registry = require("streams.registry")
-local hltb_match = require("streams.hltb_match")
-local hltb_direct = require("streams.hltb_direct")
+local quota = require("streams.quota")
+local hltb_match = require("streams.hltb.match")
+local hltb_direct = require("streams.hltb.direct")
 
 local ok, err = pcall(function()
 	run_test("lifecycle hooks call millennium.ready", function()
@@ -77,13 +78,17 @@ local ok, err = pcall(function()
 		main.on_frontend_loaded()
 	end)
 
-	run_test("stream registry exposes native, derived, defaultEnabled, and supportsNonSteam metadata", function()
+	run_test("stream registry exposes native, derived, defaultEnabled, quota, detailsLabel, and supportsNonSteam metadata", function()
 		local res = json.decode(GetAvailableStreams())
 		assert(res.success and #res.data == 4)
 		assert(res.data[1].id == "steam" and res.data[1].native == true and res.data[1].defaultEnabled == true)
 		assert(res.data[2].id == "hltb" and res.data[2].native == false and res.data[2].supportsNonSteam == true)
-		assert(res.data[3].id == "sh" and res.data[3].native == false and res.data[3].supportsNonSteam == false)
+		assert(res.data[2].detailsLabel == "Show sync & source details")
+		assert(type(res.data[2].description) == "string" and #res.data[2].description > 0)
+		assert(res.data[2].quota.requests == 180 and res.data[2].quota.windowSeconds == 3600 and res.data[2].quota.burst == 60 and res.data[2].quota.steadySeconds == 30)
+		assert(res.data[3].id == "sh" and res.data[3].native == false and res.data[3].supportsNonSteam == false and res.data[3].quota == nil)
 		assert(res.data[4].id == "calc" and res.data[4].derived == true and res.data[4].defaultEnabled == false)
+		assert(res.data[4].detailsLabel == "Show calculation details")
 		assert(res.data[4].metrics[1].sourceStream == "hltb")
 		assert(type(res.data[4].metrics[1].description) == "string" and #res.data[4].metrics[1].description > 0)
 		assert(registry.by_id["hltb"] ~= nil and registry.by_id["sh"] ~= nil and registry.by_id["calc"] ~= nil)
@@ -173,6 +178,61 @@ local ok, err = pcall(function()
 		local limited = json.decode(FetchStreamData(json.encode({ stream_id = "hltb", app_id = "620" })))
 		assert(limited.success and limited.result.error)
 		assert(limited.result.status == 429 and limited.result.retry_after == 180)
+		quota.reset_state({ clear_disk = true })
+	end)
+
+	run_test("token-bucket quota enforces 60 burst + 30s steady pacing, persists across restarts, preserves burst on background sync, and survives ClearCache", function()
+		local fake_now = 100000
+		local cfg = { requests = 180, windowSeconds = 3600, burst = 60 }
+		quota.reset_state({ clear_disk = true, clock = function() return fake_now end })
+
+		assert(quota.steady_interval(cfg) == 30)
+
+		-- First 59 interactive requests run in fast burst mode; 60th transitions into steady pacing.
+		for i = 1, 59 do
+			local lease = quota.consume("hltb", cfg, { delay_ms = 2000 })
+			assert(lease.allowed and not lease.deferred and not lease.is_paced and lease.next_delay_ms == 2000, "burst req " .. i)
+		end
+		local sixtieth = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(sixtieth.allowed and not sixtieth.deferred and sixtieth.is_paced and sixtieth.next_delay_ms == 30000)
+
+		-- 61st immediate request defers without firing HTTP, even across a simulated Steam restart (reload from quota.json).
+		quota.reset_state({ clear_disk = false, clock = function() return fake_now end })
+		local deferred = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(not deferred.allowed and deferred.deferred and deferred.is_paced and deferred.next_delay_ms == 30000)
+
+		-- ClearCache must never wipe quota.json.
+		assert(json.decode(ClearCache()).success)
+		quota.reset_state({ clear_disk = false, clock = function() return fake_now end })
+		local still_deferred = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(not still_deferred.allowed and still_deferred.deferred)
+
+		-- After 30s, exactly 1 token refills and allows steady progress.
+		fake_now = fake_now + 30
+		local refilled = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(refilled.allowed and refilled.is_paced and refilled.next_delay_ms == 30000)
+
+		-- Background sync on a full bucket waits 30s so each spent token refills without draining the 60-token interactive burst.
+		quota.reset_state({ clear_disk = true, clock = function() return fake_now end })
+		local bg1 = quota.consume("hltb", cfg, { delay_ms = 2000, background = true })
+		assert(bg1.allowed and bg1.is_paced and bg1.next_delay_ms == 30000)
+		fake_now = fake_now + 30
+		for i = 1, 59 do
+			local burst_after_bg = quota.consume("hltb", cfg, { delay_ms = 2000 })
+			assert(burst_after_bg.allowed and not burst_after_bg.is_paced, "interactive burst preserved after bg sync #" .. i)
+		end
+
+		-- External 429 empties bucket, defers until Retry-After expires, then grants 1 immediate probe token and enters steady pacing.
+		quota.record_rate_limit("hltb", 120)
+		local blocked = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(not blocked.allowed and blocked.deferred and blocked.next_delay_ms == 120000)
+		fake_now = fake_now + 120
+		local probe = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(probe.allowed and probe.is_paced and probe.next_delay_ms == 30000)
+		local post_probe = quota.consume("hltb", cfg, { delay_ms = 2000 })
+		assert(not post_probe.allowed and post_probe.deferred and post_probe.next_delay_ms == 30000)
+
+		quota.reset_state({ clear_disk = true })
 	end)
 
 	run_test("cache merges non-destructively across errors and partial refreshes without stream coupling", function()
@@ -222,13 +282,18 @@ local ok, err = pcall(function()
 		assert(hltb_match.is_acceptable_match("My Custom Tool", "Custom Maid 3D", 10) == false)
 	end)
 
-	run_test("HLTB Option A routes non-Steam and empty Steam results to direct HLTB, never on 429", function()
+	run_test("HLTB routes non-Steam and empty Steam results to honest-UA direct HLTB, cools down on bot challenges, and never falls back on 429", function()
 		hltb_direct.reset_state()
+		quota.reset_state({ clear_disk = true })
 		local calls = {}
 
 		local function make_hltb_mock(search_handler)
 			return function(url, opts)
 				table.insert(calls, url)
+				if url:find("^https://howlongtobeat%.com") then
+					assert(opts.user_agent and opts.user_agent:find("^Sortium%-Plugin"), "direct HLTB must send honest Sortium User-Agent")
+					assert(opts.headers["User-Agent"] == nil, "direct HLTB must not send duplicate User-Agent headers")
+				end
 				if url == "https://howlongtobeat.com/" then
 					return {
 						status = 200,
@@ -356,7 +421,42 @@ local ok, err = pcall(function()
 
 		local during_cooldown = hltb_direct.fetch_by_name("Dispatch")
 		assert(during_cooldown.error and during_cooldown.status == 429 and #calls == 1, "cooldown must block extra requests")
+
+		-- 5. Fastly Client Challenge triggers isolated discovery cooldown (status=0, no repeated homepage hits, Augmented Steam unaffected).
 		hltb_direct.reset_state()
+		quota.reset_state({ clear_disk = true })
+		calls = {}
+		http_responder = function(url)
+			table.insert(calls, url)
+			if url:find("augmentedsteam") then
+				return { status = 200, body = json.encode({ hltb = { story = 180 } }), headers = {} }
+			end
+			return { status = 200, body = "<html><head><title>Client Challenge</title></head></html>", headers = {} }
+		end
+		local challenged = hltb_direct.fetch_by_name("Dispatch")
+		assert(challenged.error and challenged.status == 0 and challenged.details:find("challenge"))
+		assert(#calls == 1)
+
+		local second_attempt = hltb_direct.fetch_by_name("Alan Wake")
+		assert(second_attempt.error and second_attempt.status == 0 and #calls == 1, "discovery cooldown must skip repeated homepage fetches")
+
+		local steam_ok = json.decode(FetchStreamData(json.encode({ stream_id = "hltb", app_id = "400", is_non_steam = false })))
+		assert(steam_ok.success and not steam_ok.result.error and steam_ok.result.data.story == 180)
+
+		-- 6. Homepage network failure also triggers discovery cooldown instead of retrying every game.
+		hltb_direct.reset_state()
+		calls = {}
+		http_responder = function(url)
+			table.insert(calls, url)
+			error("simulated dns failure")
+		end
+		local net_fail = hltb_direct.fetch_by_name("Dispatch")
+		assert(net_fail.error and net_fail.status == 0 and #calls == 1)
+		local net_cooled = hltb_direct.fetch_by_name("Portal")
+		assert(net_cooled.error and net_cooled.status == 0 and #calls == 1)
+
+		hltb_direct.reset_state()
+		quota.reset_state({ clear_disk = true })
 	end)
 
 	run_test("IPC endpoints reject non-object JSON payloads cleanly without throwing", function()

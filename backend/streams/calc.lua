@@ -5,6 +5,7 @@ local M = {}
 M.id = "calc"
 M.name = "Arithmetic (Experimental)"
 M.tag = "CALC"
+M.detailsLabel = "Show calculation details"
 M.description = "Approximate metrics computed from Steam playtime, Steam achievements, and cached HLTB / Steam Hunters data."
 M.derived = true
 M.defaultEnabled = false
