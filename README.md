@@ -26,7 +26,7 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 ## Configuration Options
 
 Sortium provides several customization options through the settings page. Users can customize:
-*   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options and the opt-in **Arithmetic (Experimental)** stream) and their individual metrics. Arithmetic includes a collapsible **Show calculation details** panel explaining each metric's formula.
+*   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options and the opt-in **Arithmetic (Experimental)** stream) and their individual metrics. Streams with extra context expose collapsible details panels (such as HowLongToBeat sync/source details and Arithmetic calculation formulas).
 *   **Sorting Behavior:** Optionally enable **Per-Collection Sort** so each Steam collection remembers its own sort option and direction independently instead of sharing one global sort.
 *   **Data Management:** Adjust Soft and Hard cache expiration days to control background data fetching. You can also manually Force Sync the library or clear the local cache.
 *   **Advanced & Debugging:** Toggle developer logging and view current internal states.
@@ -55,13 +55,18 @@ The GitHub repository contains source files rather than pre-built release bundle
 3. Copy the built plugin directory into your Millennium `plugins/` folder.
 4. Enable the plugin in the Millennium settings and restart Steam.
 
-## Rate Limits and Force Sync
+## Sync Speeds, API Limits & Force Sync
 
-Collections with over 100 games may encounter API rate limits, preventing all relevant information from being fetched at once. To resolve this:
+Different data providers enforce different API limits, so streams naturally sync at different speeds:
 
-1. Open the Sortium settings and click the **Force Sync** button.
-2. Leave the Steam client running to allow the background queue to process the data.
-3. To prevent recurring issues, avoid clearing your cache and ensure your **Hard cache expiration** setting is configured to an appropriate duration.
+*   **HowLongToBeat (via Augmented Steam):** Augmented Steam limits each IP to 200 requests/hour (shared with the Augmented Steam browser extension). Sortium enforces a persistent **180 requests/hour** token bucket: small collections (up to **60 games**) load quickly at ~2 seconds per game, after which larger views smoothly shift into steady pacing (~1 game every 30 seconds) so syncing keeps making progress without hitting rate-limit blocks.
+*   **Steam Hunters:** Syncs continuously at ~2 games per second (`500ms`).
+
+For large libraries, you do not need to wait on a single collection page:
+
+1. Open the Sortium settings and click **Force Sync**.
+2. Leave the Steam client running while the background queue steadily fills your local cache (interactive collections can still use your fast burst allowance in the meantime).
+3. Avoid clearing your cache unnecessarily and keep **Hard cache expiration** set to a comfortable duration so your library sorts instantly on future launches.
 
 ## Documentation
 

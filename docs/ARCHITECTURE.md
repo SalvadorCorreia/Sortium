@@ -73,17 +73,102 @@ A strict state machine (`MISSING`, `QUEUED`, `BATCHING`, `FETCHING`, `CACHED`, `
 
 ## 2. Streams, Routing & Derived Metrics
 
-* **Hybrid HLTB Fallback (`hltb.lua`, `hltb_direct.lua`, `hltb_match.lua`):** Steam AppIDs query Augmented Steam (`api.augmentedsteam.com`) first. Non-Steam shortcuts (`supportsNonSteam = true`) and Steam titles missing from Augmented Steam automatically fall back to direct HowLongToBeat search with title sanitization and strict match validation; `429`/`503` responses never bypass rate-limit recovery.
+* **Stream Layout Convention (`backend/streams/`):**
+  * **Shared infrastructure:** `registry.lua`, `http.lua`, `quota.lua`.
+  * **Simple streams:** One entry file `backend/streams/<id>.lua` (e.g., `steam.lua`, `sh.lua`, `calc.lua`).
+  * **Complex streams:** One entry file `backend/streams/<id>.lua` plus private helpers under `backend/streams/<id>/` (e.g., `hltb.lua` with `hltb/direct.lua` and `hltb/match.lua`). The frontend only ever talks to the single stream entry exposed by `registry.lua`.
+* **Hybrid HLTB Fallback (`hltb.lua`, `hltb/direct.lua`, `hltb/match.lua`):** Steam AppIDs query Augmented Steam (`api.augmentedsteam.com`) first. Non-Steam shortcuts (`supportsNonSteam = true`) skip Augmented Steam (and its hourly quota), while Steam titles returning `404` or empty `hltb` data fall back to direct HowLongToBeat search using an honest `Sortium-Plugin` `User-Agent`, title sanitization, and strict match validation. `429`/`503` responses never spill onto HLTB search, and bot-challenge / discovery failures trigger an isolated 30-minute discovery cooldown without interrupting Augmented Steam lookups.
 * **Non-Steam Shortcut Filtering:** Streams without `supportsNonSteam` (such as `sh.lua`, which keys on Steam AppID) mark non-Steam shortcuts (`appId >= 2^31`) as in-memory `ERROR_CACHE` without disk writes or network calls.
 * **Derived Streams (`calc.lua`):** Streams marked `derived = true` perform no network requests or cache writes of their own. Each metric declares a `sourceStream` (e.g., `hltb` or `sh`) so the frontend automatically loads/queues the underlying stream and computes metrics from Steam playtime, `window.appAchievementProgressCache`, and cached source data.
 
-## 3. Queue & Worker Pipeline
+### Stream Authoring Template
+
+Adding a new stream requires creating `backend/streams/<id>.lua` and registering it in `backend/streams/registry.lua`. The frontend discovers all metadata automatically via `GetAvailableStreams`.
+
+```lua
+local stream_http = require("streams.http")
+
+local M = {}
+
+-- Mandatory fields
+M.id = "example"                                  -- Unique lowercase stream key
+M.name = "Example Provider"                       -- Display name in Settings
+M.metrics = {                                     -- At least one sortable metric
+	{
+		id = "example_score",                     -- Prefixed with <stream_id>_
+		name = "Example Score",
+		type = "score",                           -- time | time_remaining | progress | rating | score | count | rate | rate_count | native
+		defaultDir = "desc",                      -- asc | desc
+		-- Optional metric fields:
+		description = "Optional tooltip/details explanation.",
+		sourceStream = nil,                       -- Required only when M.derived = true
+	},
+}
+
+-- Optional fields
+M.tag = "EX"                                      -- Short dropdown prefix ([EX] ...)
+M.delay = 1000                                    -- Minimum ms between burst/normal fetches (default: 500)
+M.quota = { requests = 180, windowSeconds = 3600, burst = 60 } -- Optional persistent token-bucket cap
+M.description = "Optional provider summary shown in the collapsible Settings details panel."
+M.detailsLabel = "Show sync & source details"     -- Optional toggle button label (default: "Show details")
+M.native = false                                  -- True only for Steam's built-in sorts
+M.derived = false                                 -- True for pure frontend computed metrics (no M.fetch)
+M.defaultEnabled = true                           -- Set false for opt-in streams
+M.supportsNonSteam = false                        -- True if M.fetch can resolve non-Steam shortcuts via context.display_name
+
+function M.fetch(app_id, context)
+	local body, err_res, pacing = stream_http.fetch_json(M.tag, app_id, function(id)
+		return "https://api.example.com/apps/" .. tostring(id)
+	end, {
+		stream_id = M.id,
+		quota = M.quota,
+		delay_ms = M.delay,
+		background = type(context) == "table" and context.background == true,
+	})
+	if err_res then
+		return err_res
+	end
+	return stream_http.attach_pacing({ data = { score = body.score }, error = false, status = 200 }, pacing)
+end
+
+return M
+```
+
+## 3. Queue, Token-Bucket Pacing & Worker Pipeline
 
 The worker loop manages external API limits without breaking the UX.
 
-* **LIFO/FIFO Split:**
-  * *Missing data* goes into a High Priority LIFO array (Last-In, First-Out). As the user scrolls down their library, the *newest* visible games are fetched immediately.
-  * *Soft-expired data* goes into a Low Priority FIFO array (First-In, First-Out). These update silently in the background.
-* **Dynamic Throttling:** Streams define their own `delay` (e.g., HLTB uses `2000ms`, Steam Hunters uses `500ms`).
-* **Rate-Limit Recovery:** If an API returns `429` or `503`, `http.lua` forwards any numeric `Retry-After` header. The worker halts, pushes the AppID back to the front of the queue, sleeps for `Retry-After` (defaulting to `300s` when absent), and probes a single ID before resuming.
-* **Zombie Killers:** Every `await` checks `if (this.isDismounted) break;`. If the plugin dismounts during a rate-limit sleep, the worker safely exits and flushes pending saves instead of mutating dead React states.
+* **LIFO/FIFO Split & Active Promotion:**
+  * *Interactive collection views* push missing data into a High Priority LIFO array (Last-In, First-Out), promoting any items already queued in `lowPriority` so the visible collection resolves first.
+  * *Background `Force Sync` and soft-expired refreshes* go into a Low Priority FIFO array (`background = true`).
+* **Persistent Token-Bucket Pacing (`backend/streams/quota.lua`):**
+  * Streams with strict hourly provider limits (such as Augmented Steam's 200 req/hr per IP) declare `M.quota = { requests = 180, windowSeconds = 3600, burst = 60 }`, leaving headroom for browser extensions sharing the same IP.
+  * Lua persists `{ tokens, updated_at, blocked_until }` atomically to `quota.json` (never cleared by `ClearCache` or Steam restarts) and computes the steady refill interval: `ceil(windowSeconds / (requests - burst))` (`30s` for HLTB).
+  * Because `burst + floor(windowSeconds / steadyInterval) <= requests` (`60 + 120 = 180`), Sortium cannot exceed 180 requests in *any* sliding 3,600-second window regardless of server window alignment.
+  * Lua is the single source of truth for pacing: every `FetchStreamData` call returns `next_delay_ms`, `is_paced`, and `steady_seconds` (or a non-error `deferred = true` wait if restarted mid-cooldown), so the frontend never drifts on a separate clock.
+
+```mermaid
+flowchart TD
+    Req["Queue pops AppID"] --> Pri{"Source Queue?"}
+    Pri -->|"highPriority (active view)"| Consume["Lua quota.consume() before HTTP"]
+    Pri -->|"lowPriority (Force Sync / soft refresh)"| ConsumeBG["Lua quota.consume(background=true) before HTTP"]
+
+    Consume --> HasTok{"tokens >= 1?"}
+    ConsumeBG --> HasTok
+
+    HasTok -->|"No (e.g. post-restart)"| Defer["Return deferred=true + wait ms (no HTTP, no error)"]
+    Defer --> Requeue["Re-queue AppID & sleep until next token"]
+
+    HasTok -->|"Yes: spend 1 token & persist quota.json"| Http["Send HTTP Request"]
+    Http --> Resp{"HTTP Status?"}
+    Resp -->|"429 / 503 (external IP limit)"| RL["quota.record_rate_limit(Retry-After)"]
+    RL --> Recover["Pause stream & probe after Retry-After"]
+
+    Resp -->|"200 / 404 / other"| Gear{"Background or tokens < 1?"}
+    Gear -->|"Interactive & tokens >= 1"| Fast["Fast burst gear (M.delay = 2s, is_paced=false)"]
+    Gear -->|"Background OR burst drained"| Steady["Steady gear (30s refill interval, is_paced=true)"]
+    Steady --> Note["Background waits 30s → spent token refills → 60-token burst stays charged"]
+```
+
+* **Rate-Limit Recovery Safety Net:** If an external `429` or `503` still arrives (for example, heavy Augmented Steam browser extension traffic on the same IP), `http.lua` records the server `Retry-After` into `quota.lua`, and the worker halts, pushes the AppID back to the front of the queue, sleeps for `Retry-After` (defaulting to `300s` when absent), and probes a single ID before resuming.
+* **Zombie Killers:** Every `await` checks `if (this.isDismounted) break;`. If the plugin dismounts during a sleep, the worker safely exits and flushes pending saves instead of mutating dead React states.

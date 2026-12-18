@@ -14,8 +14,8 @@ The `docs/` directory is the authoritative specification for Sortium. **Always r
 
 ## 2. Frontend/Backend Split & Two-Tier Caching Architecture
 Sortium enforces a strict boundary between data fetching (Backend) and presentation (Frontend), backed by a two-tier cache so the Steam client remains responsive and API rate limits are respected:
-- **Tier 1 — Lua Backend (`backend/*.lua`):** Persistent source of truth. Owns all external HTTP requests (`streams/http.lua`, `hltb.lua`, `hltb_direct.lua`, `hltb_match.lua`, `sh.lua`), stream registration including derived streams (`streams/registry.lua`, `streams/calc.lua`), settings persistence (`settings.lua`), and chunked (`AppID % 100`) disk + in-memory caching (`cache.lua`).
-  - **Atomic Disk Writes & Memory Sync:** Always write JSON via `.tmp` + `os.rename` and keep in-memory caches (`cache.lua`, `settings.lua`) synchronized with disk state.
+- **Tier 1 — Lua Backend (`backend/*.lua`):** Persistent source of truth. Owns all external HTTP requests (`streams/http.lua`, `streams/quota.lua`, `hltb.lua`, `hltb/direct.lua`, `hltb/match.lua`, `sh.lua`), stream registration including derived streams (`streams/registry.lua`, `streams/calc.lua`), settings persistence (`settings.lua`), and chunked (`AppID % 100`) disk + in-memory caching (`cache.lua`).
+  - **Atomic Disk Writes & Memory Sync:** Always write JSON via `.tmp` + POSIX `os.rename` (with Windows fallback) and keep in-memory caches (`cache.lua`, `settings.lua`, `quota.lua`) synchronized with disk state.
   - **Decoupled Data Storage:** Never couple how data is fetched, parsed, or cached to logging or debug settings (`enableLogging`).
 - **Tier 2 — Frontend Memory Cache & Queue (`frontend/`):** Runs inside the Steam client UI, reads user settings, native `appStore` state, and `appAchievementProgressCache`, and injects into Steam's native collection components (`utils/injectors.tsx`).
   - **Instant UI Resolution & Negative Caching (`services/queue.ts`):** UI components read synchronously from `queueService` memory cache. Missing data is batch-loaded from Lua or queued for background fetching; transient failures/404s use fallback/negative caching (`ERROR_CACHE`) to prevent hammering endpoints.
@@ -41,6 +41,6 @@ Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly (especially §5 Anti-
 ## 5. Verification & Git Workflow
 - **Automated Behavioral Tests:** Run `pnpm test` (`tests/backend.lua` + `tests/frontend.test.mjs`) before declaring any change done. Add/update regression tests for every bug fix or new feature ([`docs/TESTING.md`](docs/TESTING.md)).
 - **Build & Typecheck (Frontend):** Run `pnpm run build` (`millennium-ttc --build prod`) and ensure zero TypeScript/build errors.
-- **Syntax Check (Backend):** Run `luac -p backend/*.lua backend/streams/*.lua` (included in `pnpm run test:backend`).
+- **Syntax Check (Backend):** Run `luac -p backend/*.lua backend/streams/*.lua backend/streams/*/*.lua` (included in `pnpm run test:backend`).
 - **Live Runtime Verification:** When Steam is running with DevTools enabled, inspect `SharedJSContext` via Chrome DevTools Protocol (`http://localhost:8080/json`).
 - **Branch Strategy:** Develop on `main` using Conventional Commits and merge into `prod` for releases.
