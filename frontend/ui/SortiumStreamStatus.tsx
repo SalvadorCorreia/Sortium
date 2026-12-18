@@ -7,18 +7,22 @@ interface SortiumStreamStatusProps {
 	totalCount: number;
 	isRateLimited: boolean;
 	retryAfterSeconds: number;
+	isPaced?: boolean;
+	steadySeconds?: number;
 	className?: string;
 }
 
 /**
- * Displays live synchronization progress and rate-limiting status indicators for active metrics.
- * Consumes resolved cache counts, rate-limit state props, and an optional native button class.
+ * Displays live synchronization progress, steady-pacing state, and external rate-limit indicators for active metrics.
+ * Consumes resolved cache counts, pacing/rate-limit props, and an optional native button class.
  */
 export function SortiumStreamStatus({
 	resolvedCount,
 	totalCount,
 	isRateLimited,
 	retryAfterSeconds,
+	isPaced = false,
+	steadySeconds = 0,
 	className,
 }: SortiumStreamStatusProps) {
 	const [remainingSeconds, setRemainingSeconds] = useState<number>(retryAfterSeconds);
@@ -35,10 +39,10 @@ export function SortiumStreamStatus({
 	}, [isRateLimited, retryAfterSeconds]);
 
 	if (isRateLimited) {
-		const retryText = remainingSeconds > 0 ? ` (retry in ${formatDurationSeconds(remainingSeconds)})` : '';
+		const retryText = remainingSeconds > 0 ? ` — resuming in ${formatDurationSeconds(remainingSeconds)}` : '';
 		return (
 			<Focusable
-				title={`API Rate Limited - Stream suspended temporarily${retryText}`}
+				title={`API quota paused${retryText}`}
 				className={className}
 				style={{
 					display: 'flex',
@@ -67,9 +71,16 @@ export function SortiumStreamStatus({
 	}
 
 	if (resolvedCount < totalCount) {
+		const paceNote = steadySeconds > 0 ? ` (~1 game every ${steadySeconds}s)` : '';
+		const tooltip = isPaced
+			? `Syncing steadily${paceNote} to respect API limits (${resolvedCount}/${totalCount})`
+			: `Fetching data... (${resolvedCount}/${totalCount})`;
+		const spinnerDuration = isPaced ? '3s' : '1s';
+		const indicatorColor = isPaced ? '#8cb4d8' : '#b8b6b4';
+
 		return (
 			<Focusable
-				title={`Fetching data... (${resolvedCount}/${totalCount})`}
+				title={tooltip}
 				className={className}
 				style={{
 					display: 'flex',
@@ -81,7 +92,7 @@ export function SortiumStreamStatus({
 					padding: '0 0.5em',
 					marginLeft: '4px',
 					fontSize: '1em',
-					color: '#b8b6b4',
+					color: indicatorColor,
 					gap: '6px',
 				}}
 				children={
@@ -99,7 +110,14 @@ export function SortiumStreamStatus({
 						>
 							<g>
 								<path d="M21 12a9 9 0 1 1-6.219-8.56" />
-								<animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite" />
+								<animateTransform
+									attributeName="transform"
+									type="rotate"
+									from="0 12 12"
+									to="360 12 12"
+									dur={spinnerDuration}
+									repeatCount="indefinite"
+								/>
 							</g>
 						</svg>
 						<span style={{ lineHeight: 1 }}>

@@ -180,6 +180,11 @@ export default function SettingsMenu() {
 				{streams.map((stream) => {
 					const isStreamEnabled = settings.enabledStreams[stream.id] ?? stream.defaultEnabled !== false;
 					const describedMetrics = stream.metrics.filter((m) => Boolean(m.description));
+					const hasDetails = Boolean(stream.description) || describedMetrics.length > 0;
+					const showDetailsLabel = stream.detailsLabel || 'Show details';
+					const hideDetailsLabel = /^show\b/i.test(showDetailsLabel)
+						? showDetailsLabel.replace(/^show\b/i, 'Hide')
+						: `Hide ${showDetailsLabel}`;
 
 					return (
 						<div key={stream.id} style={{ marginBottom: '24px' }}>
@@ -216,7 +221,7 @@ export default function SettingsMenu() {
 										</Field>
 									))}
 
-									{describedMetrics.length > 0 && (
+									{hasDetails && (
 										<div style={{ marginTop: '8px' }}>
 											<DialogButton
 												onClick={() =>
@@ -224,7 +229,7 @@ export default function SettingsMenu() {
 												}
 												style={{ paddingInline: '10px', width: 'auto' }}
 											>
-												{expandedDetails[stream.id] ? 'Hide calculation details ▾' : 'Show calculation details ▸'}
+												{expandedDetails[stream.id] ? `${hideDetailsLabel} ▾` : `${showDetailsLabel} ▸`}
 											</DialogButton>
 											{expandedDetails[stream.id] && (
 												<div
@@ -239,7 +244,9 @@ export default function SettingsMenu() {
 													}}
 												>
 													{stream.description && (
-														<div style={{ marginBottom: '10px', color: '#dcdedf' }}>{stream.description}</div>
+														<div style={{ marginBottom: describedMetrics.length > 0 ? '10px' : '0', color: '#dcdedf' }}>
+															{stream.description}
+														</div>
 													)}
 													{describedMetrics.map((metric) => (
 														<div key={metric.id} style={{ marginBottom: '8px' }}>

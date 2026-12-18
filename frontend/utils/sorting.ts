@@ -386,10 +386,10 @@ export function formatProgressFeedback(
 		const limitedStream = streamIds.find((id) => progress.streamProgress[id]?.isRateLimited);
 		const tag = limitedStream ? streamMap.get(limitedStream) || limitedStream : 'API';
 		const countdown = progress.retryAfterSeconds && progress.retryAfterSeconds > 0
-			? ` - retry in ${formatDurationSeconds(progress.retryAfterSeconds)}`
+			? ` — resuming in ${formatDurationSeconds(progress.retryAfterSeconds)}`
 			: '';
 		return {
-			text: `⚠ Rate limited (${tag})${countdown} - ${progress.totalPending} left in queue`,
+			text: `⚠ API quota paused (${tag})${countdown} - ${progress.totalPending} left in queue`,
 			color: '#ffc82c',
 			isComplete: false,
 		};
@@ -402,6 +402,17 @@ export function formatProgressFeedback(
 		streamIds.length > 1
 			? ` (${streamIds.map((id) => `${streamMap.get(id) || id}: ${progress.streamProgress[id]?.pending || 0}`).join(', ')})`
 			: '';
+
+	if (progress.isPaced) {
+		const paceLabel = progress.steadySeconds && progress.steadySeconds > 0
+			? ` (~1 game/${progress.steadySeconds}s)`
+			: '';
+		return {
+			text: `⟳ Syncing steadily${paceLabel}: ${completed}/${progress.totalInitial} (${percent}%) - ${progress.totalPending} left${breakdown}`,
+			color: '#8cb4d8',
+			isComplete: false,
+		};
+	}
 
 	return {
 		text: `⟳ Syncing: ${completed}/${progress.totalInitial} (${percent}%) - ${progress.totalPending} left${breakdown}`,

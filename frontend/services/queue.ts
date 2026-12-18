@@ -20,7 +20,7 @@ function isNonSteamApp(appId: number): boolean {
 	return typeof overview?.app_type === 'number' && (overview.app_type & SHORTCUT_APP_TYPE) !== 0;
 }
 
-function buildFetchPayload(streamId: string, appId: string): Record<string, any> {
+function buildFetchPayload(streamId: string, appId: string, isBackground = false): Record<string, any> {
 	const numericId = Number(appId);
 	const overview = getAppOverview(numericId);
 	const payload: Record<string, any> = {
@@ -28,6 +28,9 @@ function buildFetchPayload(streamId: string, appId: string): Record<string, any>
 		app_id: appId,
 		is_non_steam: isNonSteamApp(numericId),
 	};
+	if (isBackground) {
+		payload.background = true;
+	}
 	if (typeof overview?.display_name === 'string' && overview.display_name.length > 0) {
 		payload.display_name = overview.display_name;
 	}
@@ -85,10 +88,22 @@ export interface LibrarySyncReport {
 export interface SyncProgressReport {
 	isRunning: boolean;
 	isRateLimited: boolean;
+	isPaced?: boolean;
+	steadySeconds?: number;
 	retryAfterSeconds?: number;
 	totalPending: number;
 	totalInitial: number;
-	streamProgress: Record<string, { pending: number; initial: number; isRateLimited: boolean; retryAfterSeconds?: number }>;
+	streamProgress: Record<
+		string,
+		{
+			pending: number;
+			initial: number;
+			isRateLimited: boolean;
+			isPaced?: boolean;
+			steadySeconds?: number;
+			retryAfterSeconds?: number;
+		}
+	>;
 }
 
 class QueueService {
@@ -99,11 +114,14 @@ class QueueService {
 
 	private isRateLimited: Record<string, boolean> = {};
 	private rateLimitUntil: Record<string, number> = {};
+	private isPaced: Record<string, boolean> = {};
+	private steadySeconds: Record<string, number> = {};
 	private processingStreams: Set<string> = new Set();
 	private recoveringStreams: Set<string> = new Set();
 
 	private pendingSaves: Record<string, Record<string, any>> = {};
 	private saveTimers: Record<string, any> = {};
+	private activeSleeps: Record<string, { timer: any; wake: () => void; wakeOnHighPriority: boolean }> = {};
 
 	private listeners: Set<() => void> = new Set();
 	private revision = 0;
@@ -147,12 +165,41 @@ class QueueService {
 		this.listeners.forEach((fn) => fn());
 	}
 
+	private sleepStream(streamId: string, ms: number, wakeOnHighPriority = false): Promise<void> {
+		this.cancelSleep(streamId);
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => {
+				delete this.activeSleeps[streamId];
+				resolve();
+			}, ms);
+			this.activeSleeps[streamId] = {
+				timer,
+				wakeOnHighPriority,
+				wake: () => {
+					clearTimeout(timer);
+					delete this.activeSleeps[streamId];
+					resolve();
+				},
+			};
+		});
+	}
+
+	private cancelSleep(streamId: string, onlyIfBackground = false) {
+		const active = this.activeSleeps[streamId];
+		if (!active) return;
+		if (onlyIfBackground && !active.wakeOnHighPriority) return;
+		active.wake();
+	}
+
 	/**
-	 * Stops background workers, clears listeners, and flushes any buffered cache writes on plugin dismount.
+	 * Stops background workers, cancels active timers, clears listeners, and flushes any buffered cache writes on plugin dismount.
 	 */
 	public dismount() {
 		this.isDismounted = true;
 		this.listeners.clear();
+		for (const streamId of Object.keys(this.activeSleeps)) {
+			this.cancelSleep(streamId);
+		}
 		for (const streamId of Object.keys(this.saveTimers)) {
 			if (this.saveTimers[streamId]) {
 				clearTimeout(this.saveTimers[streamId]);
@@ -169,6 +216,22 @@ class QueueService {
 	 */
 	public getStreamState(streamId: string): string {
 		return this.isRateLimited[streamId] ? 'RATE_LIMITED' : 'HEALTHY';
+	}
+
+	/**
+	 * Returns whether the given stream is currently pacing requests at its steady token-bucket cadence.
+	 */
+	public isStreamPaced(streamId: string): boolean {
+		return Boolean(this.isPaced[streamId]);
+	}
+
+	/**
+	 * Returns the steady-state interval in seconds for a quota-paced stream, or 0 if uncapped.
+	 */
+	public getStreamSteadySeconds(streamId: string): number {
+		if (this.steadySeconds[streamId]) return this.steadySeconds[streamId]!;
+		const stream = getAvailableStreams().find((s) => s.id === streamId);
+		return stream?.quota?.steadySeconds || 0;
 	}
 
 	/**
@@ -256,13 +319,20 @@ class QueueService {
 
 	/**
 	 * Enqueues an array of AppIDs for batch loading and background fetching for a stream.
+	 * Pass { background: true } for full-library syncs so they pace steadily without draining interactive burst tokens.
 	 * Returns the count of newly queued games and total games evaluated.
 	 */
-	public async enqueue(appIds: number[], streamOrMetric: string): Promise<{ queued: number; total: number }> {
+	public async enqueue(
+		appIds: number[],
+		streamOrMetric: string,
+		opts?: { background?: boolean },
+	): Promise<{ queued: number; total: number }> {
 		const streamId = streamOrMetric.includes('_') ? streamOrMetric.split('_')[0] || '' : streamOrMetric;
 		if (!this.isFetchableStream(streamId)) {
 			return { queued: 0, total: appIds.length };
 		}
+		const isBackground = opts?.background === true;
+		const defaultPriorityHigh = !isBackground;
 		const stringIds = appIds.map(String);
 
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
@@ -291,7 +361,14 @@ class QueueService {
 				}
 				continue;
 			}
-			
+
+			// Promote background-queued items into highPriority when an active collection needs them now.
+			if (entry.state === 'QUEUED' && defaultPriorityHigh && this.lowPriority[streamId]!.includes(id)) {
+				this.pushToQueue(streamId, id, true);
+				stateChanged = true;
+				continue;
+			}
+
 			// State Lock: Drop duplicate requests
 			if (entry.state === 'QUEUED' || entry.state === 'FETCHING' || entry.state === 'BATCHING') {
 				continue;
@@ -305,11 +382,11 @@ class QueueService {
 			} else {
 				if (entry.state === 'ERROR_CACHE') {
 					if (age > 24 * 60 * 60) {
-						this.pushToQueue(streamId, id, true);
+						this.pushToQueue(streamId, id, defaultPriorityHigh);
 						queuedCount++;
 					}
 				} else if (age > hardLimit) {
-					this.pushToQueue(streamId, id, true);
+					this.pushToQueue(streamId, id, defaultPriorityHigh);
 					queuedCount++;
 				} else if (age > softLimit) {
 					this.pushToQueue(streamId, id, false);
@@ -341,27 +418,27 @@ class QueueService {
 							const limit = memEntry.state === 'ERROR_CACHE' ? 24 * 60 * 60 : hardLimit;
 
 							if (age > limit) {
-								this.pushToQueue(streamId, id, true);
+								this.pushToQueue(streamId, id, defaultPriorityHigh);
 								queuedCount++;
 							} else if (memEntry.state === 'CACHED' && age > softLimit) {
 								this.pushToQueue(streamId, id, false);
 								queuedCount++;
 							}
 						} else {
-							this.pushToQueue(streamId, id, true);
+							this.pushToQueue(streamId, id, defaultPriorityHigh);
 							queuedCount++;
 						}
 					}
 				} else {
 					for (const id of batch) {
-						this.pushToQueue(streamId, id, true);
+						this.pushToQueue(streamId, id, defaultPriorityHigh);
 						queuedCount++;
 					}
 				}
 			} catch (e) {
 				logger.error(`QueueService [${streamId}]: GetCacheBatch failed`, e);
 				for (const id of batch) {
-					this.pushToQueue(streamId, id, true);
+					this.pushToQueue(streamId, id, defaultPriorityHigh);
 					queuedCount++;
 				}
 			}
@@ -369,6 +446,9 @@ class QueueService {
 
 		if (stateChanged || toBatchLoad.length > 0 || queuedCount > 0) {
 			this.notify();
+		}
+		if (defaultPriorityHigh && this.highPriority[streamId]!.length > 0) {
+			this.cancelSleep(streamId, true);
 		}
 		if (this.getPendingCount(streamId) > 0 && !this.isRateLimited[streamId]) {
 			this.startProcessing(streamId);
@@ -384,11 +464,12 @@ class QueueService {
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
 		if (!this.lowPriority[streamId]) this.lowPriority[streamId] = [];
 
+		this.highPriority[streamId] = this.highPriority[streamId]!.filter((id) => id !== appId);
+		this.lowPriority[streamId] = this.lowPriority[streamId]!.filter((id) => id !== appId);
+
 		if (isHigh) {
-			this.highPriority[streamId] = this.highPriority[streamId]!.filter((id) => id !== appId);
 			this.highPriority[streamId]!.push(appId);
 		} else {
-			this.lowPriority[streamId] = this.lowPriority[streamId]!.filter((id) => id !== appId);
 			this.lowPriority[streamId]!.push(appId);
 		}
 	}
@@ -425,7 +506,7 @@ class QueueService {
 	}
 
 	private async startProcessing(streamId: string) {
-		if (this.processingStreams.has(streamId) || this.isRateLimited[streamId]) return;
+		if (this.processingStreams.has(streamId) || this.recoveringStreams.has(streamId) || this.isRateLimited[streamId]) return;
 		this.processingStreams.add(streamId);
 
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
@@ -435,23 +516,50 @@ class QueueService {
 			if (this.isDismounted) break;
 
 			let appId: string | undefined;
+			let isBackground = false;
 			if (this.highPriority[streamId]!.length > 0) {
 				appId = this.highPriority[streamId]!.pop();
 			} else if (this.lowPriority[streamId]!.length > 0) {
 				appId = this.lowPriority[streamId]!.shift();
+				isBackground = true;
 			}
 
 			if (!appId) continue;
 
 			const entry = this.getEntry(streamId, appId);
 			entry.state = 'FETCHING';
+			let delayMs = this.getDelay(streamId);
 
 			try {
-				const payload = buildFetchPayload(streamId, appId);
+				const payload = buildFetchPayload(streamId, appId, isBackground);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
 				const res = JSON.parse(raw);
 
 				if (this.isDismounted) break;
+
+				const backendDelay = Number(res?.result?.next_delay_ms);
+				if (backendDelay > 0) {
+					delayMs = Math.max(delayMs, backendDelay);
+				}
+				if (typeof res?.result?.steady_seconds === 'number' && res.result.steady_seconds > 0) {
+					this.steadySeconds[streamId] = res.result.steady_seconds;
+				}
+				if (typeof res?.result?.is_paced === 'boolean') {
+					this.isPaced[streamId] = res.result.is_paced;
+				}
+
+				if (res.success && res.result?.deferred) {
+					entry.state = 'QUEUED';
+					if (isBackground) {
+						this.lowPriority[streamId]!.unshift(appId);
+					} else {
+						this.highPriority[streamId]!.push(appId);
+					}
+					this.notify();
+					await this.sleepStream(streamId, delayMs, false);
+					if (this.isDismounted) break;
+					continue;
+				}
 
 				if (res.success && res.result && !res.result.error) {
 					this.recordFetchSuccess(streamId, appId, entry, res.result.data);
@@ -462,6 +570,7 @@ class QueueService {
 						entry.state = 'QUEUED';
 						this.highPriority[streamId]!.push(appId);
 						this.isRateLimited[streamId] = true;
+						this.isPaced[streamId] = false;
 						const serverRetry = Number(res?.result?.retry_after);
 						const retrySeconds = (serverRetry && serverRetry > 0) ? serverRetry : 300;
 						this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + retrySeconds;
@@ -480,12 +589,15 @@ class QueueService {
 
 			this.notify();
 
-			const delayMs = this.getDelay(streamId);
-			await new Promise((r) => setTimeout(r, delayMs));
+			await this.sleepStream(streamId, delayMs, isBackground);
 			if (this.isDismounted) break;
 		}
 
 		this.processingStreams.delete(streamId);
+		if (this.getPendingCount(streamId) === 0 && this.isPaced[streamId]) {
+			this.isPaced[streamId] = false;
+			this.notify();
+		}
 	}
 
 	private async startRecoveryLoop(streamId: string, initialRetrySeconds?: number) {
@@ -503,7 +615,7 @@ class QueueService {
 			const target = this.rateLimitUntil[streamId] || (now + sleepTime);
 			const remainingWait = Math.max(1, target - now);
 
-			await new Promise((r) => setTimeout(r, remainingWait * 1000));
+			await this.sleepStream(streamId, remainingWait * 1000, false);
 			if (this.isDismounted) break;
 
 			if (this.highPriority[streamId]!.length === 0 && this.lowPriority[streamId]!.length === 0) {
@@ -513,27 +625,58 @@ class QueueService {
 				break;
 			}
 
-			const appId = this.highPriority[streamId]!.pop();
+			let appId: string | undefined;
+			let isBackground = false;
+			if (this.highPriority[streamId]!.length > 0) {
+				appId = this.highPriority[streamId]!.pop();
+			} else {
+				appId = this.lowPriority[streamId]!.shift();
+				isBackground = true;
+			}
 			if (!appId) continue;
 
 			const entry = this.getEntry(streamId, appId);
 			entry.state = 'FETCHING';
 
 			try {
-				const payload = buildFetchPayload(streamId, appId);
+				const payload = buildFetchPayload(streamId, appId, isBackground);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
 				const res = JSON.parse(raw);
 
 				if (this.isDismounted) break;
 
+				if (res.success && res.result?.deferred) {
+					entry.state = 'QUEUED';
+					if (isBackground) {
+						this.lowPriority[streamId]!.unshift(appId);
+					} else {
+						this.highPriority[streamId]!.push(appId);
+					}
+					const deferSeconds = Math.max(1, Math.ceil((Number(res.result.next_delay_ms) || 1000) / 1000));
+					this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + deferSeconds;
+					this.notify();
+					continue;
+				}
+
 				if (res.success && res.result && !res.result.error) {
 					this.recordFetchSuccess(streamId, appId, entry, res.result.data);
 
+					if (typeof res.result.steady_seconds === 'number' && res.result.steady_seconds > 0) {
+						this.steadySeconds[streamId] = res.result.steady_seconds;
+					}
+					if (typeof res.result.is_paced === 'boolean') {
+						this.isPaced[streamId] = res.result.is_paced;
+					}
 					this.isRateLimited[streamId] = false;
 					delete this.rateLimitUntil[streamId];
 					this.notify();
+
+					const resumeDelay = Math.max(this.getDelay(streamId), Number(res.result.next_delay_ms) || 0);
+					await this.sleepStream(streamId, resumeDelay, false);
+					if (this.isDismounted) break;
+					this.recoveringStreams.delete(streamId);
 					this.startProcessing(streamId);
-					break;
+					return;
 				} else {
 					const status = Number(res?.result?.status) || 0;
 					if (status === 429 || status === 503) {
@@ -549,8 +692,9 @@ class QueueService {
 						this.isRateLimited[streamId] = false;
 						delete this.rateLimitUntil[streamId];
 						this.notify();
+						this.recoveringStreams.delete(streamId);
 						this.startProcessing(streamId);
-						break;
+						return;
 					}
 				}
 			} catch (e) {
@@ -585,8 +729,10 @@ class QueueService {
 		let totalInitial = 0;
 		let isRunning = false;
 		let isRateLimited = false;
+		let isPaced = false;
+		let maxSteadySeconds = 0;
 		let maxRetryRemaining = 0;
-		const streamProgress: Record<string, { pending: number; initial: number; isRateLimited: boolean; retryAfterSeconds?: number }> = {};
+		const streamProgress: SyncProgressReport['streamProgress'] = {};
 
 		const fetchableIds = streamIds.filter((id) => this.isFetchableStream(id));
 
@@ -595,6 +741,8 @@ class QueueService {
 			const initial = Math.max(this.syncTotals[streamId] || 0, pending);
 			const streamRunning = this.processingStreams.has(streamId) || this.recoveringStreams.has(streamId);
 			const streamLimited = !!this.isRateLimited[streamId];
+			const streamPaced = Boolean(this.isPaced[streamId]) && !streamLimited && (pending > 0 || streamRunning);
+			const steadySecs = this.getStreamSteadySeconds(streamId);
 			const remaining = this.getRateLimitRemaining(streamId);
 
 			if (pending > 0 || streamRunning) {
@@ -604,6 +752,12 @@ class QueueService {
 				isRateLimited = true;
 				if (remaining > maxRetryRemaining) {
 					maxRetryRemaining = remaining;
+				}
+			}
+			if (streamPaced) {
+				isPaced = true;
+				if (steadySecs > maxSteadySeconds) {
+					maxSteadySeconds = steadySecs;
 				}
 			}
 
@@ -617,6 +771,8 @@ class QueueService {
 				pending,
 				initial,
 				isRateLimited: streamLimited,
+				isPaced: streamPaced,
+				steadySeconds: streamPaced && steadySecs > 0 ? steadySecs : undefined,
 				retryAfterSeconds: streamLimited && remaining > 0 ? remaining : undefined,
 			};
 		}
@@ -624,6 +780,8 @@ class QueueService {
 		return {
 			isRunning,
 			isRateLimited,
+			isPaced,
+			steadySeconds: isPaced && maxSteadySeconds > 0 ? maxSteadySeconds : undefined,
 			retryAfterSeconds: isRateLimited && maxRetryRemaining > 0 ? maxRetryRemaining : undefined,
 			totalPending,
 			totalInitial,
@@ -656,7 +814,7 @@ class QueueService {
 		const fetchableIds = streamIds.filter((id) => this.isFetchableStream(id));
 
 		for (const streamId of fetchableIds) {
-			const { queued } = await this.enqueue(allAppIds, streamId);
+			const { queued } = await this.enqueue(allAppIds, streamId, { background: true });
 			const pending = this.getPendingCount(streamId);
 			this.syncTotals[streamId] = pending;
 			report.streamResults[streamId] = { queued, pending };

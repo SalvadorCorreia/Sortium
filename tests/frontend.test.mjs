@@ -35,6 +35,7 @@ let savedDiskSettings = {
 let failNextSave = false;
 let failAllSaves = false;
 let failNextCacheBatch = false;
+let customFetchHandler = null;
 let saveCalls = 0;
 const fetchPayloads = [];
 const cachedDiskData = {
@@ -62,7 +63,10 @@ const rpcHandlers = {
 					id: 'hltb',
 					name: 'HowLongToBeat',
 					tag: 'HLTB',
+					detailsLabel: 'Show sync & source details',
+					description: 'Augmented Steam primary with HLTB fallback.',
 					delay: 10,
+					quota: { requests: 180, windowSeconds: 3600, burst: 60, steadySeconds: 30 },
 					native: false,
 					supportsNonSteam: true,
 					metrics: [{ id: 'hltb_main', name: 'Main Story', type: 'time', defaultDir: 'desc' }],
@@ -118,7 +122,11 @@ const rpcHandlers = {
 	},
 	AppendToCache: async () => JSON.stringify({ success: true }),
 	FetchStreamData: async ({ args_json }) => {
-		fetchPayloads.push(JSON.parse(args_json));
+		const parsed = JSON.parse(args_json);
+		fetchPayloads.push(parsed);
+		if (customFetchHandler) {
+			return JSON.stringify(customFetchHandler(parsed));
+		}
 		return JSON.stringify({ success: true, result: { data: { story: 300 }, error: false, status: 200 } });
 	},
 };
@@ -409,6 +417,36 @@ describe('sorting utilities', () => {
 			});
 		}
 	});
+	test('formats steady pacing and calm API quota pause feedback cleanly', () => {
+		const streams = settingsMod.getAvailableStreams();
+		const steady = sortingMod.formatProgressFeedback(
+			{
+				isRunning: true,
+				isRateLimited: false,
+				isPaced: true,
+				steadySeconds: 30,
+				totalPending: 120,
+				totalInitial: 180,
+				streamProgress: { hltb: { pending: 120, initial: 180, isRateLimited: false, isPaced: true, steadySeconds: 30 } },
+			},
+			streams,
+		);
+		assert.match(steady.text, /Syncing steadily \(~1 game\/30s\)/);
+		assert.equal(steady.isComplete, false);
+
+		const paused = sortingMod.formatProgressFeedback(
+			{
+				isRunning: true,
+				isRateLimited: true,
+				retryAfterSeconds: 95,
+				totalPending: 10,
+				totalInitial: 20,
+				streamProgress: { hltb: { pending: 10, initial: 20, isRateLimited: true, retryAfterSeconds: 95 } },
+			},
+			streams,
+		);
+		assert.match(paused.text, /API quota paused \(HLTB\) — resuming in 1m 35s/);
+	});
 });
 
 describe('settings service', () => {
@@ -471,6 +509,107 @@ describe('queue service', () => {
 
 		await new Promise((r) => setTimeout(r, 40));
 		assert.equal(queueMod.queueService.getCachedData('hltb', 730)?.story, 300);
+	});
+
+	test('handles backend deferred pacing without incrementing failures or triggering RATE_LIMITED, and clears isPaced on completion', async () => {
+		let attempts = 0;
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '570') {
+				attempts += 1;
+				if (attempts === 1) {
+					return {
+						success: true,
+						result: { data: null, error: false, deferred: true, status: 200, next_delay_ms: 15, is_paced: true, steady_seconds: 30 },
+					};
+				}
+				return {
+					success: true,
+					result: { data: { story: 450 }, error: false, status: 200, next_delay_ms: 10, is_paced: true, steady_seconds: 30 },
+				};
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([570], 'hltb');
+			await new Promise((r) => setTimeout(r, 8));
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'HEALTHY');
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), true);
+			assert.equal(queueMod.queueService.getStreamSteadySeconds('hltb'), 30);
+
+			await new Promise((r) => setTimeout(r, 60));
+			assert.equal(attempts, 2);
+			assert.equal(queueMod.queueService.getCachedData('hltb', 570)?.story, 450);
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), false);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('routes background enqueue to lowPriority (background=true), wakes background sleep on active enqueue, and preserves isPaced across non-Steam lookups', async () => {
+		const seen = [];
+		customFetchHandler = (payload) => {
+			seen.push({ app_id: payload.app_id, background: Boolean(payload.background) });
+			if (payload.app_id === '810') {
+				return { success: true, result: { data: { story: 210 }, error: false, status: 200, next_delay_ms: 500, is_paced: true, steady_seconds: 30 } };
+			}
+			if (payload.is_non_steam) {
+				return { success: true, result: { data: { story: 180 }, error: false, status: 200 } };
+			}
+			return { success: true, result: { data: { story: 210 }, error: false, status: 200, next_delay_ms: 15, is_paced: Boolean(payload.background) } };
+		};
+
+		try {
+			const t0 = Date.now();
+			await queueMod.queueService.enqueue([810, 820, 830], 'hltb', { background: true });
+			// Wait for 810 to finish and enter its 500ms background sleep, then open an active collection requesting 830 + a non-Steam shortcut.
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), true);
+
+			await queueMod.queueService.enqueue([830, 3500000009], 'hltb');
+			await new Promise((r) => setTimeout(r, 80));
+
+			// Active enqueue must have woken the 500ms background sleep early instead of waiting 500ms.
+			assert.ok(Date.now() - t0 < 350, 'expected interactive enqueue to interrupt background sleep');
+			assert.equal(seen[0].app_id, '810');
+			assert.equal(seen[0].background, true);
+			assert.equal(seen[1].background, false);
+			assert.equal(seen[2].background, false);
+			assert.equal(seen[3].app_id, '820');
+			assert.equal(seen[3].background, true);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('handles deferred responses cleanly inside Retry-After recovery without caching null data', async () => {
+		let calls = 0;
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '910') {
+				calls += 1;
+				if (calls === 1) {
+					return { success: true, result: { data: null, error: true, status: 429, retry_after: 1 } };
+				}
+				if (calls === 2) {
+					return { success: true, result: { data: null, error: false, deferred: true, status: 200, next_delay_ms: 50, is_paced: true } };
+				}
+				return { success: true, result: { data: { story: 720 }, error: false, status: 200, next_delay_ms: 10, is_paced: true, steady_seconds: 30 } };
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([910], 'hltb');
+			await new Promise((r) => setTimeout(r, 25));
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'RATE_LIMITED');
+
+			await new Promise((r) => setTimeout(r, 2250));
+			assert.equal(calls, 3);
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'HEALTHY');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 910)?.story, 720);
+		} finally {
+			customFetchHandler = null;
+		}
 	});
 });
 

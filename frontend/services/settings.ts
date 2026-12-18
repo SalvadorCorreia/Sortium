@@ -15,6 +15,16 @@ export interface Metric {
 }
 
 /**
+ * Declarative token-bucket quota metadata exposed by a backend data stream.
+ */
+export interface StreamQuota {
+	requests: number;
+	windowSeconds: number;
+	burst?: number;
+	steadySeconds?: number;
+}
+
+/**
  * Represents a data source stream (e.g., HowLongToBeat, Steam Hunters).
  * Contains metadata and a list of metrics that this stream provides.
  */
@@ -23,7 +33,9 @@ export interface DataStream {
 	name: string;
 	tag: string;
 	description?: string;
+	detailsLabel?: string;
 	delay?: number;
+	quota?: StreamQuota;
 	native?: boolean;
 	derived?: boolean;
 	defaultEnabled?: boolean;

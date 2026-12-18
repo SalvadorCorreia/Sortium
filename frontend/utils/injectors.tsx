@@ -581,6 +581,8 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 				totalCount={collectionAppIds.length}
 				isRateLimited={queueService.getStreamState(streamId) === 'RATE_LIMITED'}
 				retryAfterSeconds={queueService.getRateLimitRemaining(streamId)}
+				isPaced={queueService.isStreamPaced(streamId)}
+				steadySeconds={queueService.getStreamSteadySeconds(streamId)}
 				className={cachedIconButtonClass}
 			/>,
 		);
