@@ -26,21 +26,24 @@ sequenceDiagram
     LCache-->>Q: Return cached entries
     Q->>Q: Populate MemCache. Sort missing to Priority Arrays.
 
-    Note over Q, LFetch: 2. WORKER LOOP (Throttled)
-    loop Every delayMs (e.g., 2000ms for HLTB, 500ms for SH)
-        Q->>Q: Pop 1 AppID (LIFO)
-        Q->>IPC: FetchStreamData(streamId, appId, displayName)
-        IPC->>LFetch: HTTP Request (Augmented Steam / Direct HLTB / Steam Hunters)
+    Note over Q, LFetch: 2. WORKER LOOP (Token-Bucket Paced)
+    loop Every max(delayMs, next_delay_ms)
+        Q->>Q: Pop 1 AppID (LIFO highPriority or FIFO lowPriority)
+        Q->>IPC: FetchStreamData(streamId, appId, displayName, background)
+        IPC->>LFetch: Check quota.json -> HTTP Request (Augmented Steam / Direct HLTB / Steam Hunters)
 
-        alt 200 OK
-            LFetch-->>Q: Success Data
+        alt Deferred (Tokens < 1)
+            LFetch-->>Q: deferred=true + next_delay_ms (no HTTP)
+            Q->>Q: Re-queue AppID & sleep until next token refills
+        else 200 OK
+            LFetch-->>Q: Success Data + pacing (next_delay_ms, is_paced)
             Q->>Q: Update MemCache (State: CACHED)
             Q->>Q: Add to pendingSaves batch
         else 429 / 503 Rate Limited
-            LFetch-->>Q: Rate Limit + optional Retry-After
-            Q->>Q: Push ID back to LIFO. Trigger Recovery Loop (Retry-After or 300s).
+            LFetch-->>Q: Rate Limit + optional Retry-After (synced to quota.json)
+            Q->>Q: Push ID back to queue. Trigger Recovery Loop (Retry-After or 300s).
         else 404 / 500 (Fail Count >= 3)
-            LFetch-->>Q: Error Status
+            LFetch-->>Q: Error Status + pacing
             Q->>Q: Update MemCache (State: ERROR_CACHE)
             Q->>Q: Add error marker to pendingSaves (Negative Cache)
         end

@@ -35,7 +35,7 @@ Work *with* Steam Millennium and Steam's native React tree, never against them:
 ## 4. Separation of Concerns & Code Hygiene
 Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly (especially §5 Anti-Patterns and §6 Millennium Store Compliance):
 - **Controllers vs. Dumb UI:** Keep prototype/Fiber interception in `frontend/utils/injectors.tsx` and pure data/formatting logic in `frontend/utils/sorting.ts`. Components in `frontend/ui/` (`SortiumDirectionToggle`, `SortiumStreamStatus`) must remain purely presentational and accept resolved props (including cached CSS classes).
-- **Stream-Agnostic Infrastructure:** Keep stream-specific logic inside `backend/streams/<id>.lua` or declarative maps in `frontend/utils/sorting.ts` — never inside `cache.lua`, `queue.ts`, `settings.ts`, or `injectors.tsx`.
+- **Stream-Agnostic Infrastructure:** Keep stream-specific logic inside `backend/streams/<id>.lua` (and optional private helpers under `backend/streams/<id>/`) or declarative maps in `frontend/utils/sorting.ts` — never inside `cache.lua`, `quota.lua`, `queue.ts`, `settings.ts`, or `injectors.tsx`.
 - **Lean, Single-Mechanism Code:** Avoid defense-in-depth stacking, nested ternaries, speculative exports/helpers, and over-defensive padding on documented invariants. Clean up every timer, patch, and subscription on unmount/dismount.
 
 ## 5. Verification & Git Workflow
