@@ -383,11 +383,11 @@ function persistSortState(
 	nextMetric: string | undefined,
 	nextDirection: 'asc' | 'desc' | '',
 	nextNativeSortBy?: number,
-): void {
+): Promise<boolean> {
 	const current = getSettings();
 	if (target.type === 'showcase') {
 		const prevMetric = current.showcaseSortStates?.[target.showcaseKey]?.metric || '';
-		void saveSettings({
+		return saveSettings({
 			...current,
 			showcaseSortStates: {
 				...(current.showcaseSortStates || {}),
@@ -397,14 +397,13 @@ function persistSortState(
 				},
 			},
 		});
-		return;
 	}
 
 	if (current.perCollectionSort && target.collectionId) {
 		const prev = current.collectionSortStates?.[target.collectionId];
 		const resolvedMetric = nextMetric ?? prev?.metric ?? '';
 		const resolvedNative = resolvedMetric ? undefined : (nextNativeSortBy ?? prev?.nativeSortBy);
-		void saveSettings({
+		return saveSettings({
 			...current,
 			collectionSortStates: {
 				...(current.collectionSortStates || {}),
@@ -415,10 +414,9 @@ function persistSortState(
 				},
 			},
 		});
-		return;
 	}
 
-	void saveSettings({
+	return saveSettings({
 		...current,
 		...(nextMetric !== undefined ? { lastUsedMetric: nextMetric } : {}),
 		sortDirection: nextDirection,
@@ -489,10 +487,16 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		const staleKey = `${targetKey}:${activeMetric}`;
 		activeMetric = '';
 		metricWasCleared = true;
-		// Attempt disk persistence once per stale metric so a failed SaveSettings rollback cannot loop endlessly.
+		// Attempt disk persistence once per stale metric; release guard on success so future disables still persist.
 		if (!autoClearedMetrics.has(staleKey)) {
 			autoClearedMetrics.add(staleKey);
-			setTimeout(() => persistSortState(target, '', ''), 0);
+			setTimeout(() => {
+				void persistSortState(target, '', '').then((saved) => {
+					if (saved) {
+						autoClearedMetrics.delete(staleKey);
+					}
+				});
+			}, 0);
 		}
 	}
 

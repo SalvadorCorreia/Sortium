@@ -1,4 +1,4 @@
-import { getAvailableStreams, getSettings, type DataStream } from '../services/settings';
+import { getAvailableStreams, getSettings, type DataStream, type Metric } from '../services/settings';
 import type { AppState, SyncProgressReport } from '../services/queue';
 
 /**
@@ -247,30 +247,47 @@ export function sortApps<
 	dataResolver: (appId: number) => any,
 	direction: 'asc' | 'desc' = 'desc',
 ): T[] {
-	const getSortValue = (item: T) => {
+	const fallback = direction === 'asc' ? Infinity : -Infinity;
+	// Precompute sort keys once per item (O(N)) rather than inside the O(N log N) comparator.
+	const decorated = items.map((item) => {
 		const appId = typeof item === 'number' ? item : (item.appid ?? item.m_overview?.appid ?? 0);
-		const data = dataResolver(appId);
-		const value = getMetricValue(metricId, data, appId);
-		if (value === null || value === undefined) {
-			return direction === 'asc' ? Infinity : -Infinity;
-		}
-		return value;
-	};
+		const value = getMetricValue(metricId, dataResolver(appId), appId);
+		const sortAs = typeof item === 'object' ? (item?.sort_as ?? item?.m_overview?.sort_as) : undefined;
+		return {
+			item,
+			val: value === null || value === undefined ? fallback : value,
+			sortAs,
+		};
+	});
 
-	return [...items].sort((a, b) => {
-		const valA = getSortValue(a);
-		const valB = getSortValue(b);
-
-		if (valA === valB) {
-			const sortAsA = typeof a === 'object' ? (a?.sort_as ?? a?.m_overview?.sort_as) : undefined;
-			const sortAsB = typeof b === 'object' ? (b?.sort_as ?? b?.m_overview?.sort_as) : undefined;
-			if (typeof sortAsA === 'string' && typeof sortAsB === 'string') {
-				return sortAsA.localeCompare(sortAsB);
+	decorated.sort((a, b) => {
+		if (a.val === b.val) {
+			if (typeof a.sortAs === 'string' && typeof b.sortAs === 'string') {
+				return a.sortAs.localeCompare(b.sortAs);
 			}
 			return 0;
 		}
-		return direction === 'asc' ? valA - valB : valB - valA;
+		return direction === 'asc' ? a.val - b.val : b.val - a.val;
 	});
+
+	return decorated.map((entry) => entry.item);
+}
+
+let cachedStreamsRef: DataStream[] | null = null;
+let cachedMetricTypes = new Map<string, Metric['type']>();
+
+function getMetricType(metricId: string): Metric['type'] {
+	const streams = getAvailableStreams();
+	if (streams !== cachedStreamsRef) {
+		cachedStreamsRef = streams;
+		cachedMetricTypes = new Map();
+		for (const stream of streams) {
+			for (const metric of stream.metrics) {
+				cachedMetricTypes.set(metric.id, metric.type);
+			}
+		}
+	}
+	return cachedMetricTypes.get(metricId) || 'time';
 }
 
 function lookupSectionTier(thresholds: [number, string][], value: number): string {
@@ -306,10 +323,7 @@ export function formatMetricValue(
 	}
 
 	const numValue = value as number;
-	const metricType =
-		getAvailableStreams()
-			.flatMap((s) => s.metrics)
-			.find((m) => m.id === metricId)?.type || 'time';
+	const metricType = getMetricType(metricId);
 
 	if (metricType === 'time_remaining') {
 		if (mode === 'section') {

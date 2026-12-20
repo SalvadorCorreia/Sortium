@@ -106,6 +106,7 @@ let cachedSettings: PluginSettings = { ...DEFAULT_SETTINGS };
 let cachedStreams: DataStream[] = [];
 const settingsListeners = new Set<() => void>();
 let saveGeneration = 0;
+let activeInitPromise: Promise<void> | null = null;
 
 /**
  * Registers a listener callback invoked whenever plugin settings are updated.
@@ -131,42 +132,53 @@ function notifySettingsListeners(): void {
 
 /**
  * Fetches the available streams and user settings from the Lua backend via IPC.
- * Initializes the in-memory cache and configures the logger state.
+ * Deduplicates concurrent initialization calls and preserves any newer local saves completed while loading.
  */
-export async function initSettings(): Promise<void> {
-	try {
-		const streamsJson = await GetAvailableStreamsRpc();
-		if (streamsJson) {
-			const res: BackendResponse<DataStream[]> = JSON.parse(streamsJson);
-			if (res.success && res.data) {
-				cachedStreams = res.data;
-			} else {
-				logger.warn('Failed to load data streams from backend:', res.error);
-			}
-		}
-
-		const settingsJson = await GetSettingsRpc();
-		if (settingsJson) {
-			const res: BackendResponse<PluginSettings> = JSON.parse(settingsJson);
-			if (res.success && res.data) {
-				const normalizeMap = <T,>(raw: unknown): Record<string, T> =>
-					raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, T>) : {};
-				cachedSettings = {
-					...DEFAULT_SETTINGS,
-					...res.data,
-					collectionSortStates: normalizeMap<CollectionSortState>(res.data.collectionSortStates),
-					showcaseSortStates: normalizeMap<ShowcaseSortState>(res.data.showcaseSortStates),
-				};
-				setLoggingEnabled(cachedSettings.enableLogging);
-			} else {
-				logger.warn('Failed to load settings from backend:', res.error);
-			}
-		}
-
-		notifySettingsListeners();
-	} catch (error) {
-		logger.error('Initialization failure during IPC call:', error);
+export function initSettings(): Promise<void> {
+	if (activeInitPromise) {
+		return activeInitPromise;
 	}
+
+	const startSaveGen = saveGeneration;
+	activeInitPromise = (async () => {
+		try {
+			const streamsJson = await GetAvailableStreamsRpc();
+			if (streamsJson) {
+				const res: BackendResponse<DataStream[]> = JSON.parse(streamsJson);
+				if (res.success && res.data) {
+					cachedStreams = res.data;
+				} else {
+					logger.warn('Failed to load data streams from backend:', res.error);
+				}
+			}
+
+			const settingsJson = await GetSettingsRpc();
+			if (settingsJson && saveGeneration === startSaveGen) {
+				const res: BackendResponse<PluginSettings> = JSON.parse(settingsJson);
+				if (res.success && res.data) {
+					const normalizeMap = <T,>(raw: unknown): Record<string, T> =>
+						raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, T>) : {};
+					cachedSettings = {
+						...DEFAULT_SETTINGS,
+						...res.data,
+						collectionSortStates: normalizeMap<CollectionSortState>(res.data.collectionSortStates),
+						showcaseSortStates: normalizeMap<ShowcaseSortState>(res.data.showcaseSortStates),
+					};
+					setLoggingEnabled(cachedSettings.enableLogging);
+				} else {
+					logger.warn('Failed to load settings from backend:', res.error);
+				}
+			}
+
+			notifySettingsListeners();
+		} catch (error) {
+			logger.error('Initialization failure during IPC call:', error);
+		} finally {
+			activeInitPromise = null;
+		}
+	})();
+
+	return activeInitPromise;
 }
 
 /**

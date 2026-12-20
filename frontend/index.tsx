@@ -42,6 +42,7 @@ export default definePlugin(() => {
 	logger.info('Frontend plugin registered.');
 
 	isDismounted = false;
+	queueService.mount();
 	injectNativeSortingDropdown();
 	void initSettings();
 

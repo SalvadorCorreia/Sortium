@@ -111,6 +111,8 @@ class QueueService {
 
 	private highPriority: Record<string, string[]> = {};
 	private lowPriority: Record<string, string[]> = {};
+	private promotableLow: Record<string, Set<string>> = {};
+	private softRefreshing: Record<string, Set<string>> = {};
 
 	private isRateLimited: Record<string, boolean> = {};
 	private rateLimitUntil: Record<string, number> = {};
@@ -125,6 +127,7 @@ class QueueService {
 
 	private listeners: Set<() => void> = new Set();
 	private revision = 0;
+	private cacheGeneration = 0;
 	private isDismounted = false;
 
 	private isFetchableStream(streamId: string): boolean {
@@ -189,6 +192,13 @@ class QueueService {
 		if (!active) return;
 		if (onlyIfBackground && !active.wakeOnHighPriority) return;
 		active.wake();
+	}
+
+	/**
+	 * Marks the singleton queue service active on plugin mount so remounts in the same context can resume workers.
+	 */
+	public mount() {
+		this.isDismounted = false;
 	}
 
 	/**
@@ -276,14 +286,26 @@ class QueueService {
 	}
 
 	/**
-	 * Clears all in-memory cached entries and pending save buffers across streams.
+	 * Clears in-memory cache, queues, timers, and transient stream states while invalidating any in-flight fetches.
 	 */
 	public clearMemoryCache(): void {
+		this.cacheGeneration += 1;
+		for (const streamId of Object.keys(this.activeSleeps)) {
+			this.cancelSleep(streamId);
+		}
 		for (const timer of Object.values(this.saveTimers)) {
 			if (timer) clearTimeout(timer);
 		}
 		this.saveTimers = {};
 		this.pendingSaves = {};
+		this.highPriority = {};
+		this.lowPriority = {};
+		this.promotableLow = {};
+		this.softRefreshing = {};
+		this.isRateLimited = {};
+		this.rateLimitUntil = {};
+		this.isPaced = {};
+		this.syncTotals = {};
 		this.cache = {};
 		this.notify();
 	}
@@ -333,6 +355,7 @@ class QueueService {
 		}
 		const isBackground = opts?.background === true;
 		const defaultPriorityHigh = !isBackground;
+		const generation = this.cacheGeneration;
 		const stringIds = appIds.map(String);
 
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
@@ -362,15 +385,21 @@ class QueueService {
 				continue;
 			}
 
-			// Promote background-queued items into highPriority when an active collection needs them now.
-			if (entry.state === 'QUEUED' && defaultPriorityHigh && this.lowPriority[streamId]!.includes(id)) {
+			// Promote background-queued missing/hard-expired items into highPriority when an active view needs them now.
+			// Soft-expired refreshes and transient retries are intentionally excluded from promotableLow so they never burn burst tokens.
+			if (entry.state === 'QUEUED' && defaultPriorityHigh && this.promotableLow[streamId]?.has(id)) {
 				this.pushToQueue(streamId, id, true);
 				stateChanged = true;
 				continue;
 			}
 
-			// State Lock: Drop duplicate requests
-			if (entry.state === 'QUEUED' || entry.state === 'FETCHING' || entry.state === 'BATCHING') {
+			// State Lock: Drop duplicate requests (including already-queued silent soft refreshes).
+			if (
+				entry.state === 'QUEUED' ||
+				entry.state === 'FETCHING' ||
+				entry.state === 'BATCHING' ||
+				this.softRefreshing[streamId]?.has(id)
+			) {
 				continue;
 			}
 
@@ -382,14 +411,14 @@ class QueueService {
 			} else {
 				if (entry.state === 'ERROR_CACHE') {
 					if (age > 24 * 60 * 60) {
-						this.pushToQueue(streamId, id, defaultPriorityHigh);
+						this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 						queuedCount++;
 					}
 				} else if (age > hardLimit) {
-					this.pushToQueue(streamId, id, defaultPriorityHigh);
+					this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 					queuedCount++;
 				} else if (age > softLimit) {
-					this.pushToQueue(streamId, id, false);
+					this.pushToQueue(streamId, id, false, false, true);
 					queuedCount++;
 				}
 			}
@@ -397,10 +426,16 @@ class QueueService {
 
 		// Paginated IPC Load
 		for (let i = 0; i < toBatchLoad.length; i += 100) {
+			if (this.cacheGeneration !== generation || this.isDismounted) {
+				return { queued: queuedCount, total: stringIds.length };
+			}
 			const batch = toBatchLoad.slice(i, i + 100);
 			try {
 				const payload = { stream_id: streamId, app_ids: batch };
 				const raw = await getCacheBatch({ args_json: JSON.stringify(payload) });
+				if (this.cacheGeneration !== generation || this.isDismounted) {
+					return { queued: queuedCount, total: stringIds.length };
+				}
 				const res = JSON.parse(raw);
 
 				if (res.success && res.data) {
@@ -418,32 +453,38 @@ class QueueService {
 							const limit = memEntry.state === 'ERROR_CACHE' ? 24 * 60 * 60 : hardLimit;
 
 							if (age > limit) {
-								this.pushToQueue(streamId, id, defaultPriorityHigh);
+								this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 								queuedCount++;
 							} else if (memEntry.state === 'CACHED' && age > softLimit) {
-								this.pushToQueue(streamId, id, false);
+								this.pushToQueue(streamId, id, false, false, true);
 								queuedCount++;
 							}
 						} else {
-							this.pushToQueue(streamId, id, defaultPriorityHigh);
+							this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 							queuedCount++;
 						}
 					}
 				} else {
 					for (const id of batch) {
-						this.pushToQueue(streamId, id, defaultPriorityHigh);
+						this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 						queuedCount++;
 					}
 				}
 			} catch (e) {
+				if (this.cacheGeneration !== generation || this.isDismounted) {
+					return { queued: queuedCount, total: stringIds.length };
+				}
 				logger.error(`QueueService [${streamId}]: GetCacheBatch failed`, e);
 				for (const id of batch) {
-					this.pushToQueue(streamId, id, defaultPriorityHigh);
+					this.pushToQueue(streamId, id, defaultPriorityHigh, isBackground);
 					queuedCount++;
 				}
 			}
 		}
 
+		if (queuedCount > 0) {
+			this.syncTotals[streamId] = Math.max(this.syncTotals[streamId] || 0, this.getPendingCount(streamId));
+		}
 		if (stateChanged || toBatchLoad.length > 0 || queuedCount > 0) {
 			this.notify();
 		}
@@ -457,24 +498,47 @@ class QueueService {
 		return { queued: queuedCount, total: stringIds.length };
 	}
 
-	private pushToQueue(streamId: string, appId: string, isHigh: boolean) {
+	private pushToQueue(streamId: string, appId: string, isHigh: boolean, promotable = false, isSoftRefresh = false) {
 		const entry = this.getEntry(streamId, appId);
-		entry.state = 'QUEUED';
+		const alreadyQueued = entry.state === 'QUEUED' || Boolean(this.softRefreshing[streamId]?.has(appId));
 
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
 		if (!this.lowPriority[streamId]) this.lowPriority[streamId] = [];
+		if (!this.promotableLow[streamId]) this.promotableLow[streamId] = new Set();
+		if (!this.softRefreshing[streamId]) this.softRefreshing[streamId] = new Set();
 
-		this.highPriority[streamId] = this.highPriority[streamId]!.filter((id) => id !== appId);
-		this.lowPriority[streamId] = this.lowPriority[streamId]!.filter((id) => id !== appId);
+		// Only deduplicate array membership when moving an already-queued item; keeps bulk enqueue O(N) instead of O(N^2).
+		if (alreadyQueued) {
+			this.highPriority[streamId] = this.highPriority[streamId]!.filter((id) => id !== appId);
+			this.lowPriority[streamId] = this.lowPriority[streamId]!.filter((id) => id !== appId);
+		}
 
 		if (isHigh) {
+			entry.state = 'QUEUED';
+			this.promotableLow[streamId]!.delete(appId);
+			this.softRefreshing[streamId]!.delete(appId);
 			this.highPriority[streamId]!.push(appId);
 		} else {
+			if (isSoftRefresh) {
+				// Keep entry.state = 'CACHED' so valid displayed metrics stay visible while refreshing quietly in lowPriority.
+				this.softRefreshing[streamId]!.add(appId);
+				this.promotableLow[streamId]!.delete(appId);
+			} else {
+				entry.state = 'QUEUED';
+				this.softRefreshing[streamId]!.delete(appId);
+				if (promotable) {
+					this.promotableLow[streamId]!.add(appId);
+				} else {
+					this.promotableLow[streamId]!.delete(appId);
+				}
+			}
 			this.lowPriority[streamId]!.push(appId);
 		}
 	}
 
 	private recordFetchSuccess(streamId: string, appId: string, entry: CacheEntry, incomingData: any) {
+		this.promotableLow[streamId]?.delete(appId);
+		this.softRefreshing[streamId]?.delete(appId);
 		entry.state = 'CACHED';
 		entry.data = mergeMetricData(entry.data, incomingData);
 		entry.fetchedAt = Math.floor(Date.now() / 1000);
@@ -483,11 +547,14 @@ class QueueService {
 	}
 
 	private recordFetchFailure(streamId: string, appId: string, entry: CacheEntry) {
+		this.promotableLow[streamId]?.delete(appId);
+		const isSoft = Boolean(this.softRefreshing[streamId]?.has(appId));
 		entry.failCount += 1;
 		if (entry.failCount >= 3) {
+			this.softRefreshing[streamId]?.delete(appId);
 			const now = Math.floor(Date.now() / 1000);
 			// Preserve previously cached positive metrics instead of clobbering them on transient refresh errors.
-			if (hasValidMetricData(entry.data)) {
+			if (hasValidMetricData(entry.data) || isSoft) {
 				entry.state = 'CACHED';
 				entry.fetchedAt = now;
 				entry.failCount = 0;
@@ -500,8 +567,21 @@ class QueueService {
 				this.batchSave(streamId, appId, { data: null, fetchedAt: now, error: true });
 			}
 		} else {
-			entry.state = 'QUEUED';
+			if (!isSoft) {
+				entry.state = 'QUEUED';
+			}
 			this.lowPriority[streamId]!.push(appId);
+		}
+	}
+
+	private requeueFront(streamId: string, appId: string, entry: CacheEntry, isBackground: boolean, isSoft: boolean) {
+		if (!isSoft) {
+			entry.state = 'QUEUED';
+		}
+		if (isBackground) {
+			this.lowPriority[streamId]!.unshift(appId);
+		} else {
+			this.highPriority[streamId]!.push(appId);
 		}
 	}
 
@@ -512,14 +592,15 @@ class QueueService {
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
 		if (!this.lowPriority[streamId]) this.lowPriority[streamId] = [];
 
-		while (this.highPriority[streamId]!.length > 0 || this.lowPriority[streamId]!.length > 0) {
+		while ((this.highPriority[streamId]?.length || 0) > 0 || (this.lowPriority[streamId]?.length || 0) > 0) {
 			if (this.isDismounted) break;
 
+			const generation = this.cacheGeneration;
 			let appId: string | undefined;
 			let isBackground = false;
-			if (this.highPriority[streamId]!.length > 0) {
+			if ((this.highPriority[streamId]?.length || 0) > 0) {
 				appId = this.highPriority[streamId]!.pop();
-			} else if (this.lowPriority[streamId]!.length > 0) {
+			} else if ((this.lowPriority[streamId]?.length || 0) > 0) {
 				appId = this.lowPriority[streamId]!.shift();
 				isBackground = true;
 			}
@@ -527,15 +608,18 @@ class QueueService {
 			if (!appId) continue;
 
 			const entry = this.getEntry(streamId, appId);
-			entry.state = 'FETCHING';
+			const isSoft = Boolean(this.softRefreshing[streamId]?.has(appId));
+			if (!isSoft) {
+				entry.state = 'FETCHING';
+			}
 			let delayMs = this.getDelay(streamId);
 
 			try {
 				const payload = buildFetchPayload(streamId, appId, isBackground);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
-				const res = JSON.parse(raw);
+				if (this.isDismounted || this.cacheGeneration !== generation) break;
 
-				if (this.isDismounted) break;
+				const res = JSON.parse(raw);
 
 				const backendDelay = Number(res?.result?.next_delay_ms);
 				if (backendDelay > 0) {
@@ -549,15 +633,10 @@ class QueueService {
 				}
 
 				if (res.success && res.result?.deferred) {
-					entry.state = 'QUEUED';
-					if (isBackground) {
-						this.lowPriority[streamId]!.unshift(appId);
-					} else {
-						this.highPriority[streamId]!.push(appId);
-					}
+					this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 					this.notify();
 					await this.sleepStream(streamId, delayMs, false);
-					if (this.isDismounted) break;
+					if (this.isDismounted || this.cacheGeneration !== generation) break;
 					continue;
 				}
 
@@ -567,8 +646,7 @@ class QueueService {
 					const status = Number(res?.result?.status) || 0;
 
 					if (status === 429 || status === 503) {
-						entry.state = 'QUEUED';
-						this.highPriority[streamId]!.push(appId);
+						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						this.isRateLimited[streamId] = true;
 						this.isPaced[streamId] = false;
 						const serverRetry = Number(res?.result?.retry_after);
@@ -583,14 +661,14 @@ class QueueService {
 					}
 				}
 			} catch (error) {
-				if (this.isDismounted) break;
+				if (this.isDismounted || this.cacheGeneration !== generation) break;
 				this.recordFetchFailure(streamId, appId, entry);
 			}
 
 			this.notify();
 
 			await this.sleepStream(streamId, delayMs, isBackground);
-			if (this.isDismounted) break;
+			if (this.isDismounted || this.cacheGeneration !== generation) break;
 		}
 
 		this.processingStreams.delete(streamId);
@@ -611,14 +689,15 @@ class QueueService {
 		while (this.isRateLimited[streamId]) {
 			if (this.isDismounted) break;
 
+			const generation = this.cacheGeneration;
 			const now = Math.floor(Date.now() / 1000);
 			const target = this.rateLimitUntil[streamId] || (now + sleepTime);
 			const remainingWait = Math.max(1, target - now);
 
 			await this.sleepStream(streamId, remainingWait * 1000, false);
-			if (this.isDismounted) break;
+			if (this.isDismounted || this.cacheGeneration !== generation) break;
 
-			if (this.highPriority[streamId]!.length === 0 && this.lowPriority[streamId]!.length === 0) {
+			if ((this.highPriority[streamId]?.length || 0) === 0 && (this.lowPriority[streamId]?.length || 0) === 0) {
 				this.isRateLimited[streamId] = false;
 				delete this.rateLimitUntil[streamId];
 				this.notify();
@@ -627,7 +706,7 @@ class QueueService {
 
 			let appId: string | undefined;
 			let isBackground = false;
-			if (this.highPriority[streamId]!.length > 0) {
+			if ((this.highPriority[streamId]?.length || 0) > 0) {
 				appId = this.highPriority[streamId]!.pop();
 			} else {
 				appId = this.lowPriority[streamId]!.shift();
@@ -636,22 +715,20 @@ class QueueService {
 			if (!appId) continue;
 
 			const entry = this.getEntry(streamId, appId);
-			entry.state = 'FETCHING';
+			const isSoft = Boolean(this.softRefreshing[streamId]?.has(appId));
+			if (!isSoft) {
+				entry.state = 'FETCHING';
+			}
 
 			try {
 				const payload = buildFetchPayload(streamId, appId, isBackground);
 				const raw = await fetchStreamData({ args_json: JSON.stringify(payload) });
+				if (this.isDismounted || this.cacheGeneration !== generation) break;
+
 				const res = JSON.parse(raw);
 
-				if (this.isDismounted) break;
-
 				if (res.success && res.result?.deferred) {
-					entry.state = 'QUEUED';
-					if (isBackground) {
-						this.lowPriority[streamId]!.unshift(appId);
-					} else {
-						this.highPriority[streamId]!.push(appId);
-					}
+					this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 					const deferSeconds = Math.max(1, Math.ceil((Number(res.result.next_delay_ms) || 1000) / 1000));
 					this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + deferSeconds;
 					this.notify();
@@ -673,15 +750,14 @@ class QueueService {
 
 					const resumeDelay = Math.max(this.getDelay(streamId), Number(res.result.next_delay_ms) || 0);
 					await this.sleepStream(streamId, resumeDelay, false);
-					if (this.isDismounted) break;
+					if (this.isDismounted || this.cacheGeneration !== generation) break;
 					this.recoveringStreams.delete(streamId);
 					this.startProcessing(streamId);
 					return;
 				} else {
 					const status = Number(res?.result?.status) || 0;
 					if (status === 429 || status === 503) {
-						entry.state = 'QUEUED';
-						this.highPriority[streamId]!.push(appId);
+						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						const serverRetry = Number(res?.result?.retry_after);
 						sleepTime = (serverRetry && serverRetry > 0) ? serverRetry : Math.min(sleepTime * 2, 1800);
 						this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + sleepTime;
@@ -698,9 +774,8 @@ class QueueService {
 					}
 				}
 			} catch (e) {
-				if (this.isDismounted) break;
-				entry.state = 'QUEUED';
-				this.highPriority[streamId]!.push(appId);
+				if (this.isDismounted || this.cacheGeneration !== generation) break;
+				this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 				sleepTime = Math.min(sleepTime * 2, 1800);
 				this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + sleepTime;
 				this.notify();
