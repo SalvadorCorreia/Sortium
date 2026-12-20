@@ -14,19 +14,21 @@ pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & Ho
 ## Suite Layout
 
 - [`tests/backend.lua`](../tests/backend.lua) — Runs directly with `lua` using isolated temp directories and mocked `http`/`millennium` modules. Covers:
-  - Lifecycle hooks (`on_load`/`on_frontend_loaded`) and stream registry metadata serialization (`native`, `derived`, `defaultEnabled`, `supportsNonSteam`, `sourceStream`).
+  - Lifecycle hooks (`on_load`/`on_frontend_loaded`) and stream registry metadata serialization (`native`, `derived`, `defaultEnabled`, `supportsNonSteam`, `detailsLabel`, `quota`, `sourceStream`).
   - Settings defaults (including opt-in streams disabled by default), user-setting preservation, and atomic disk persistence.
-  - External stream parsing (`hltb.lua`, `sh.lua`), Hybrid HLTB title matching/routing (`hltb_match.lua`, `hltb_direct.lua`), and `http.lua` `429` + `Retry-After` handling.
+  - Persistent token-bucket quota pacing (`quota.lua`), restart persistence, background burst preservation, `ClearCache` isolation, and external `429` synchronization.
+  - External stream parsing (`hltb.lua`, `sh.lua`), Hybrid HLTB title matching/routing (`hltb/match.lua`, `hltb/direct.lua`), honest User-Agent + bot-challenge discovery cooldown, and `http.lua` `429` + `Retry-After` handling.
   - Chunked cache persistence and stream-agnostic non-destructive merging (`cache.lua`).
   - Full `backend/main.lua` IPC surface (`GetAvailableStreams`, `GetSettings`, `SaveSettings`, `FetchStreamData`, `AppendToCache`, `GetCacheBatch`, `ClearCache`).
 - [`tests/hltb_live.lua`](../tests/hltb_live.lua) — Live network smoke check (also run weekly by `.github/workflows/hltb-monitor.yml`) exercising `backend/streams/hltb.lua` against Augmented Steam and direct `howlongtobeat.com` discovery/search.
 - [`tests/frontend.test.mjs`](../tests/frontend.test.mjs) — Compiles the real `frontend/` TypeScript modules into a temporary directory and runs behavioral tests via Node's built-in `node:test`. Covers:
-  - Pure sorting, filtering, tie-breaking, badge/section formatting, and achievement-aware Arithmetic calculations (`sorting.ts`).
-  - Settings pub/sub and concurrent rollback protection (`settings.ts`).
-  - Non-Steam shortcut skipping (`sh`) vs. `display_name` forwarding (`hltb`), zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
+  - Pure sorting ($O(N)$ precomputed sort keys), filtering, tie-breaking, badge/section formatting, steady-pacing / quota-pause progress text, and achievement-aware Arithmetic calculations (`sorting.ts`).
+  - Settings pub/sub, concurrent `initSettings()` deduplication, and rollback protection (`settings.ts`).
+  - Non-Steam shortcut skipping (`sh`) vs. `display_name` forwarding (`hltb`), backend deferred pacing without error/rate-limit tripping, background `Force Sync` low-priority queuing with active-view promotion, soft-expired `CACHED` display preservation and non-promotion of soft refreshes/retries, `clearMemoryCache()` in-flight discard, `mount()`/`dismount()` symmetry, zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
   - Library Home showcase & Collection View fiber syncing, React 18 double-buffered showcase header memo busting, live-fiber fallback priority, Asc/Desc toggling, `LibraryItemSortMetric` capsule badges (including multi-memo ESM chunk isolation), `Settings -> Storage` exclusion, failed `SaveSettings` rollback-loop guard, and Per-Collection Sort isolation (`injectors.tsx`).
 
 ## When to Add Tests
 
 - **Every bug fix:** Add a regression test that would have failed before the fix.
 - **Every new feature or stream:** Test routing rules, parsing edge cases, and failure/rate-limit behavior before testing manually in Steam.
+- **Paired negative boundary tests:** Whenever a rule states *"promote / clear / trigger X when condition A holds"*, add a paired test proving X does **not** fire for lookalike condition B (e.g., Force Sync items promote on active view, while soft-expired refreshes and transient retries in `lowPriority` do not; `ClearCache` discards in-flight results instead of persisting them).

@@ -2,26 +2,27 @@ local http = require("http")
 local json = require("json")
 local logger = require("logger")
 local stream_http = require("streams.http")
-local matcher = require("streams.hltb_match")
+local matcher = require("streams.hltb.match")
 
 local M = {}
 
 local BASE_ORIGIN = "https://howlongtobeat.com"
 local BASE_URL = BASE_ORIGIN .. "/"
-local USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+local USER_AGENT = "Sortium-Plugin (+https://github.com/SalvadorCorreia/Sortium)"
 local TIMEOUT_MS = 10000
 local TOKEN_TTL = 300
 local DEFAULT_RATE_LIMIT_SECONDS = 300
+local DISCOVERY_COOLDOWN_SECONDS = 1800
 local SEARCH_SIZE = 10
 
 local cached_search_url = nil
 local cached_auth = nil
 local auth_expires_at = 0
 local cooldown_until = 0
+local discovery_cooldown_until = 0
 
 local function base_headers()
 	return {
-		["User-Agent"] = USER_AGENT,
 		["Referer"] = BASE_URL,
 	}
 end
@@ -29,6 +30,7 @@ end
 local function http_get(url)
 	local ok, res = pcall(http.request, url, {
 		method = "GET",
+		user_agent = USER_AGENT,
 		headers = base_headers(),
 		timeout = TIMEOUT_MS,
 		verify_ssl = true,
@@ -59,6 +61,13 @@ local function find_search_pair(paths)
 	return candidates[1]
 end
 
+local function fail_discovery(details, status, retry_after)
+	if status ~= 429 and status ~= 503 then
+		discovery_cooldown_until = os.time() + DISCOVERY_COOLDOWN_SECONDS
+	end
+	return nil, { status = status or 0, retry_after = retry_after, details = details }
+end
+
 local function discover_search_url()
 	if cached_search_url then
 		return cached_search_url, nil
@@ -66,14 +75,18 @@ local function discover_search_url()
 
 	local home_res, err = http_get(BASE_URL)
 	if not home_res then
-		return nil, { status = 0, details = "HLTB homepage failed: " .. tostring(err) }
+		return fail_discovery("HLTB homepage failed: " .. tostring(err), 0)
 	end
 	if home_res.status ~= 200 or type(home_res.body) ~= "string" then
-		return nil, {
-			status = home_res.status or 0,
-			retry_after = stream_http.parse_retry_after(home_res.headers),
-			details = "HLTB homepage HTTP " .. tostring(home_res.status),
-		}
+		return fail_discovery(
+			"HLTB homepage HTTP " .. tostring(home_res.status),
+			home_res.status or 0,
+			stream_http.parse_retry_after(home_res.headers)
+		)
+	end
+
+	if home_res.body:find("<title>Client Challenge</title>", 1, true) or home_res.body:find("/_fs-ch-", 1, true) then
+		return fail_discovery("HLTB homepage returned bot challenge", 0)
 	end
 
 	local manifest_src = home_res.body:match('["\'](/_next/static/[^"\']+/_buildManifest%.js)["\']')
@@ -111,7 +124,7 @@ local function discover_search_url()
 		end
 	end
 
-	return nil, { status = 0, details = "HLTB search endpoint discovery failed" }
+	return fail_discovery("HLTB search endpoint discovery failed", 0)
 end
 
 local function invalidate_discovery()
@@ -222,7 +235,6 @@ local function search_once(query, force_auth)
 		["Content-Type"] = "application/json",
 		["Origin"] = BASE_ORIGIN,
 		["Referer"] = BASE_URL,
-		["User-Agent"] = USER_AGENT,
 		["x-auth-token"] = auth.token,
 	}
 	if auth.key then
@@ -234,6 +246,7 @@ local function search_once(query, force_auth)
 
 	local ok, res = pcall(http.request, search_url, {
 		method = "POST",
+		user_agent = USER_AGENT,
 		headers = headers,
 		data = build_search_payload(query, auth),
 		timeout = TIMEOUT_MS,
@@ -345,6 +358,16 @@ function M.fetch_by_name(display_name)
 		}
 	end
 
+	-- Keep discovery/challenge cooldown isolated from HTTP 429 so Steam lookups via Augmented Steam stay healthy.
+	if now < discovery_cooldown_until then
+		return {
+			data = nil,
+			error = true,
+			status = 0,
+			details = "HLTB direct fallback unavailable (cooling down)",
+		}
+	end
+
 	local items, err = search_with_recovery(query)
 	if err then
 		return fail_result(err)
@@ -385,6 +408,7 @@ end
 function M.reset_state()
 	invalidate_discovery()
 	cooldown_until = 0
+	discovery_cooldown_until = 0
 end
 
 return M

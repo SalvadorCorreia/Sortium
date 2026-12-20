@@ -34,13 +34,22 @@ If you must leave a `TODO`, it must contain context. Explain why the current imp
 
 Avoid defensive boilerplate and speculative abstractions. Every line should pull its weight:
 
-* **Keep infrastructure stream-agnostic:** `backend/cache.lua`, `frontend/services/queue.ts`, `frontend/services/settings.ts`, and `frontend/utils/injectors.tsx` must never reference stream-specific field names (e.g., `story`, `all_styles`). Keep stream knowledge inside `backend/streams/<id>.lua` and declarative maps in `frontend/utils/sorting.ts`.
+* **Keep infrastructure stream-agnostic:** `backend/cache.lua`, `backend/streams/quota.lua`, `frontend/services/queue.ts`, `frontend/services/settings.ts`, and `frontend/utils/injectors.tsx` must never reference stream-specific field names (e.g., `story`, `all_styles`). Keep stream knowledge inside `backend/streams/<id>.lua` (or `backend/streams/<id>/`) and declarative maps in `frontend/utils/sorting.ts`.
 * **One root mechanism — no "defense-in-depth" stacking:** Do not keep two competing workarounds or magic flags for the same invariant (e.g., stamping two different memo-bust properties). Fix the single root cause and verify it with a test.
 * **Trust documented invariants and TypeScript types:** Do not pad code with speculative `Object.isExtensible` checks on VDOM props (production Steam React props are mutable), redundant `Number.isFinite` checks on already-typed numbers, or silent `try {} catch {}` wrappers around optional-chained reads.
 * **No speculative exports or premature helpers:** Keep helpers module-private until a second file actually imports them. Extract helpers to remove real duplication or flatten nesting, not for one-off one-liners.
 * **No nested ternaries:** Flatten conditional logic into named intermediate variables, early returns, or lookup maps.
 
-## 6. Millennium Plugin Review Compliance
+## 6. State, Concurrency & Scaling Invariants
+
+Before merging changes to queues, caches, settings, or React injectors, check these four recurring bug patterns:
+
+* **No lossy state compression:** Do not overload one enum or queue for two distinct intents (e.g., overwriting `CACHED` with `QUEUED` during a silent soft refresh, or mixing promotable background items with non-promotable retries without preserving provenance).
+* **Audit every writer on shared state:** When adding a consumer rule or clear path to a shared structure (`cache`, `lowPriority`, `settings`, `quota`), list every existing writer and guard in-flight async work with generation counters (`cacheGeneration`, `saveGeneration`) so stale results cannot write back after a reset or newer save.
+* **Idempotent re-entry:** Steam's React UI re-renders and re-invokes handlers (`enqueue`, `initSettings`, patched `render`) repeatedly with identical inputs. Calling any handler twice in a row — or cycling `dismount()` → `mount()` — must remain a safe no-op.
+* **Linear complexity on full libraries:** Libraries can hold 1,000–5,000+ games. Never run linear array scans (`.includes`, `.filter`, `.find`, `.flatMap`) inside per-AppID loops or `.sort()` comparators when a `Set`, cached `Map`, or precomputed sort key achieves $O(1)$ / $O(N)$.
+
+## 7. Millennium Plugin Review Compliance
 
 Before preparing a release PR for `SteamClientHomebrew/PluginDatabase`, verify:
 

@@ -35,11 +35,18 @@ let savedDiskSettings = {
 let failNextSave = false;
 let failAllSaves = false;
 let failNextCacheBatch = false;
+let customFetchHandler = null;
+let getSettingsDelayMs = 0;
+let getSettingsCalls = 0;
 let saveCalls = 0;
+const appendPayloads = [];
 const fetchPayloads = [];
 const cachedDiskData = {
 	'440': { data: { story: 120 }, fetchedAt: NOW, error: false },
 	'620': { data: { story: 600 }, fetchedAt: NOW, error: false },
+	'940': { data: { story: 240 }, fetchedAt: NOW - 45 * 24 * 60 * 60, error: false },
+	'941': { data: null, fetchedAt: NOW - 45 * 24 * 60 * 60, error: false },
+	'943': { data: { story: 510 }, fetchedAt: NOW - 45 * 24 * 60 * 60, error: false },
 };
 
 const rpcHandlers = {
@@ -62,7 +69,10 @@ const rpcHandlers = {
 					id: 'hltb',
 					name: 'HowLongToBeat',
 					tag: 'HLTB',
+					detailsLabel: 'Show sync & source details',
+					description: 'Augmented Steam primary with HLTB fallback.',
 					delay: 10,
+					quota: { requests: 180, windowSeconds: 3600, burst: 60, steadySeconds: 30 },
 					native: false,
 					supportsNonSteam: true,
 					metrics: [{ id: 'hltb_main', name: 'Main Story', type: 'time', defaultDir: 'desc' }],
@@ -94,7 +104,13 @@ const rpcHandlers = {
 				},
 			],
 		}),
-	GetSettings: async () => JSON.stringify({ success: true, data: savedDiskSettings }),
+	GetSettings: async () => {
+		getSettingsCalls += 1;
+		if (getSettingsDelayMs > 0) {
+			await new Promise((r) => setTimeout(r, getSettingsDelayMs));
+		}
+		return JSON.stringify({ success: true, data: savedDiskSettings });
+	},
 	SaveSettings: async ({ settings_json }) => {
 		saveCalls += 1;
 		if (failAllSaves || failNextSave) {
@@ -116,9 +132,17 @@ const rpcHandlers = {
 		}
 		return JSON.stringify({ success: true, data });
 	},
-	AppendToCache: async () => JSON.stringify({ success: true }),
+	AppendToCache: async ({ args_json }) => {
+		appendPayloads.push(JSON.parse(args_json));
+		return JSON.stringify({ success: true });
+	},
 	FetchStreamData: async ({ args_json }) => {
-		fetchPayloads.push(JSON.parse(args_json));
+		const parsed = JSON.parse(args_json);
+		fetchPayloads.push(parsed);
+		if (customFetchHandler) {
+			const result = await customFetchHandler(parsed);
+			return JSON.stringify(result);
+		}
 		return JSON.stringify({ success: true, result: { data: { story: 300 }, error: false, status: 200 } });
 	},
 };
@@ -409,9 +433,71 @@ describe('sorting utilities', () => {
 			});
 		}
 	});
+	test('formats steady pacing and calm API quota pause feedback cleanly', () => {
+		const streams = settingsMod.getAvailableStreams();
+		const steady = sortingMod.formatProgressFeedback(
+			{
+				isRunning: true,
+				isRateLimited: false,
+				isPaced: true,
+				steadySeconds: 30,
+				totalPending: 120,
+				totalInitial: 180,
+				streamProgress: { hltb: { pending: 120, initial: 180, isRateLimited: false, isPaced: true, steadySeconds: 30 } },
+			},
+			streams,
+		);
+		assert.match(steady.text, /Syncing steadily \(~1 game\/30s\)/);
+		assert.equal(steady.isComplete, false);
+
+		const paused = sortingMod.formatProgressFeedback(
+			{
+				isRunning: true,
+				isRateLimited: true,
+				retryAfterSeconds: 95,
+				totalPending: 10,
+				totalInitial: 20,
+				streamProgress: { hltb: { pending: 10, initial: 20, isRateLimited: true, retryAfterSeconds: 95 } },
+			},
+			streams,
+		);
+		assert.match(paused.text, /API quota paused \(HLTB\) — resuming in 1m 35s/);
+	});
+	test('precomputes sort values once per item in O(N) rather than per comparison', () => {
+		let resolverCalls = 0;
+		const appIds = Array.from({ length: 32 }, (_, idx) => 1000 + idx);
+		const sorted = sortingMod.sortApps(
+			appIds,
+			'hltb_main',
+			(id) => {
+				resolverCalls += 1;
+				return { story: (id * 37) % 1000 };
+			},
+			'desc',
+		);
+		assert.equal(sorted.length, 32);
+		assert.equal(resolverCalls, 32);
+	});
 });
 
 describe('settings service', () => {
+	test('deduplicates concurrent initSettings calls and preserves newer in-flight saveSettings', async () => {
+		const beforeCalls = getSettingsCalls;
+		getSettingsDelayMs = 25;
+		try {
+			const p1 = settingsMod.initSettings();
+			const p2 = settingsMod.initSettings();
+			await new Promise((r) => setTimeout(r, 5));
+			await settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: 'sh_median' });
+			await Promise.all([p1, p2]);
+
+			assert.equal(getSettingsCalls - beforeCalls, 1);
+			assert.equal(settingsMod.getSettings().lastUsedMetric, 'sh_median');
+		} finally {
+			getSettingsDelayMs = 0;
+			await settingsMod.saveSettings({ ...settingsMod.getSettings(), lastUsedMetric: '' });
+		}
+	});
 	test('defaults sortDirection to empty and guards rollback on superseded failed saves', async () => {
 		assert.equal(settingsMod.getSettings().sortDirection, '');
 
@@ -471,6 +557,216 @@ describe('queue service', () => {
 
 		await new Promise((r) => setTimeout(r, 40));
 		assert.equal(queueMod.queueService.getCachedData('hltb', 730)?.story, 300);
+	});
+
+	test('handles backend deferred pacing without incrementing failures or triggering RATE_LIMITED, and clears isPaced on completion', async () => {
+		let attempts = 0;
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '570') {
+				attempts += 1;
+				if (attempts === 1) {
+					return {
+						success: true,
+						result: { data: null, error: false, deferred: true, status: 200, next_delay_ms: 15, is_paced: true, steady_seconds: 30 },
+					};
+				}
+				return {
+					success: true,
+					result: { data: { story: 450 }, error: false, status: 200, next_delay_ms: 10, is_paced: true, steady_seconds: 30 },
+				};
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([570], 'hltb');
+			await new Promise((r) => setTimeout(r, 8));
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'HEALTHY');
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), true);
+			assert.equal(queueMod.queueService.getStreamSteadySeconds('hltb'), 30);
+
+			await new Promise((r) => setTimeout(r, 60));
+			assert.equal(attempts, 2);
+			assert.equal(queueMod.queueService.getCachedData('hltb', 570)?.story, 450);
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), false);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('routes background enqueue to lowPriority (background=true), wakes background sleep on active enqueue, and preserves isPaced across non-Steam lookups', async () => {
+		const seen = [];
+		customFetchHandler = (payload) => {
+			seen.push({ app_id: payload.app_id, background: Boolean(payload.background) });
+			if (payload.app_id === '810') {
+				return { success: true, result: { data: { story: 210 }, error: false, status: 200, next_delay_ms: 500, is_paced: true, steady_seconds: 30 } };
+			}
+			if (payload.is_non_steam) {
+				return { success: true, result: { data: { story: 180 }, error: false, status: 200 } };
+			}
+			return { success: true, result: { data: { story: 210 }, error: false, status: 200, next_delay_ms: 15, is_paced: Boolean(payload.background) } };
+		};
+
+		try {
+			const t0 = Date.now();
+			await queueMod.queueService.enqueue([810, 820, 830], 'hltb', { background: true });
+			// Wait for 810 to finish and enter its 500ms background sleep, then open an active collection requesting 830 + a non-Steam shortcut.
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(queueMod.queueService.isStreamPaced('hltb'), true);
+
+			await queueMod.queueService.enqueue([830, 3500000009], 'hltb');
+			await new Promise((r) => setTimeout(r, 80));
+
+			// Active enqueue must have woken the 500ms background sleep early instead of waiting 500ms.
+			assert.ok(Date.now() - t0 < 350, 'expected interactive enqueue to interrupt background sleep');
+			assert.equal(seen[0].app_id, '810');
+			assert.equal(seen[0].background, true);
+			assert.equal(seen[1].background, false);
+			assert.equal(seen[2].background, false);
+			assert.equal(seen[3].app_id, '820');
+			assert.equal(seen[3].background, true);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('handles deferred responses cleanly inside Retry-After recovery without caching null data', async () => {
+		let calls = 0;
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '910') {
+				calls += 1;
+				if (calls === 1) {
+					return { success: true, result: { data: null, error: true, status: 429, retry_after: 1 } };
+				}
+				if (calls === 2) {
+					return { success: true, result: { data: null, error: false, deferred: true, status: 200, next_delay_ms: 50, is_paced: true } };
+				}
+				return { success: true, result: { data: { story: 720 }, error: false, status: 200, next_delay_ms: 10, is_paced: true, steady_seconds: 30 } };
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([910], 'hltb');
+			await new Promise((r) => setTimeout(r, 25));
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'RATE_LIMITED');
+
+			await new Promise((r) => setTimeout(r, 2250));
+			assert.equal(calls, 3);
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'HEALTHY');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 910)?.story, 720);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+	test('keeps soft-expired CACHED values visible during background refresh and does not promote them or retries on active re-enqueue', async () => {
+		const seen = [];
+		let fail942Once = true;
+		customFetchHandler = (payload) => {
+			seen.push({ app_id: payload.app_id, background: Boolean(payload.background) });
+			if (payload.app_id === '942' && fail942Once) {
+				fail942Once = false;
+				return { success: true, result: { data: null, error: true, status: 500 } };
+			}
+			return { success: true, result: { data: { story: 310 }, error: false, status: 200, next_delay_ms: 20 } };
+		};
+
+		try {
+			// 940 (valid soft-expired) and 941 (null soft-expired) enter lowPriority while staying CACHED for UI display; 942 fails once and retries in lowPriority.
+			await queueMod.queueService.enqueue([940, 941, 942], 'hltb');
+			assert.equal(queueMod.queueService.getEntryState('hltb', 940), 'CACHED');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 940)?.story, 240);
+			assert.equal(queueMod.queueService.hasCacheEntry('hltb', 940), true);
+			assert.equal(queueMod.queueService.getSyncProgress(['hltb']).totalInitial >= 3, true);
+
+			await new Promise((r) => setTimeout(r, 15));
+			// Re-opening the same active collection must NOT promote 940, 941, or failed retry 942 into highPriority.
+			await queueMod.queueService.enqueue([940, 941, 942], 'hltb');
+			await new Promise((r) => setTimeout(r, 180));
+
+			const fetch940 = seen.find((s) => s.app_id === '940');
+			const fetch941 = seen.find((s) => s.app_id === '941');
+			const retry942 = seen.filter((s) => s.app_id === '942');
+			assert.equal(fetch940?.background, true, 'soft-expired valid entry must remain lowPriority');
+			assert.equal(fetch941?.background, true, 'soft-expired null entry must remain lowPriority');
+			assert.equal(retry942.length, 2);
+			assert.equal(retry942[0].background, false);
+			assert.equal(retry942[1].background, true, 'transient retry must remain lowPriority on re-enqueue');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 940)?.story, 310);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('clearMemoryCache empties queues and discards in-flight fetches without writing stale data back to disk', async () => {
+		let releaseFetch;
+		const inFlight = new Promise((r) => {
+			releaseFetch = r;
+		});
+		const appendsBefore = appendPayloads.length;
+
+		customFetchHandler = async (payload) => {
+			if (payload.app_id === '950') {
+				await inFlight;
+				return { success: true, result: { data: { story: 999 }, error: false, status: 200 } };
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([951, 950], 'hltb');
+			await new Promise((r) => setTimeout(r, 15));
+
+			queueMod.queueService.clearMemoryCache();
+			assert.equal(queueMod.queueService.getPendingCount('hltb'), 0);
+
+			releaseFetch();
+			await new Promise((r) => setTimeout(r, 40));
+
+			assert.equal(queueMod.queueService.getCachedData('hltb', 950), null);
+			assert.equal(
+				appendPayloads.slice(appendsBefore).some((p) => p.new_data && '950' in p.new_data),
+				false,
+				'stale in-flight fetch must not write back to disk after ClearCache',
+			);
+
+			// Restore baseline cached entries (440, 620) for subsequent injector tests.
+			await queueMod.queueService.enqueue([440, 620], 'hltb');
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('preserves CACHED data when a soft-expired background refresh fails 3 times', async () => {
+		let attempts = 0;
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '943') {
+				attempts += 1;
+				return { success: true, result: { data: null, error: true, status: 500 } };
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([943], 'hltb');
+			await new Promise((r) => setTimeout(r, 120));
+
+			assert.equal(attempts, 3);
+			assert.equal(queueMod.queueService.getEntryState('hltb', 943), 'CACHED');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 943)?.story, 510);
+			assert.equal(queueMod.queueService.getPendingCount('hltb'), 0);
+		} finally {
+			customFetchHandler = null;
+		}
+	});
+
+	test('mount() re-enables queue processing cleanly after dismount()', async () => {
+		queueMod.queueService.dismount();
+		queueMod.queueService.mount();
+
+		await queueMod.queueService.enqueue([960], 'hltb');
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(queueMod.queueService.getCachedData('hltb', 960)?.story, 300);
 	});
 });
 
@@ -654,6 +950,46 @@ describe('native Steam injectors', () => {
 				lastUsedMetric: '',
 				sortDirection: '',
 				enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, hltb_main: true },
+			});
+		}
+	});
+
+	test('releases stale-metric auto-clear guard after a successful SaveSettings so repeat disables persist', async () => {
+		const dd = new MockSortingDropDown();
+		dd.props = { initialValue: 1, onSortChangeCallback: () => {} };
+		const sections = [{ subSectionName: 'A', children: [{ m_overview: { appid: 440, sort_as: 'a' } }] }];
+		dd._reactInternals = {
+			return: {
+				sibling: {
+					pendingProps: {
+						appOverviews: [{ appid: 440 }],
+						childSections: sections,
+						eSortBy: 1,
+					},
+				},
+				alternate: null,
+			},
+		};
+
+		try {
+			for (let round = 0; round < 2; round++) {
+				await settingsMod.saveSettings({
+					...settingsMod.getSettings(),
+					lastUsedMetric: 'sh_median',
+					sortDirection: 'desc',
+					enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, sh_median: false },
+				});
+				dd.render();
+				dd.render();
+				await new Promise((r) => setTimeout(r, 30));
+				assert.equal(settingsMod.getSettings().lastUsedMetric, '', `auto-clear must persist on round ${round + 1}`);
+			}
+		} finally {
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				lastUsedMetric: '',
+				sortDirection: '',
+				enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, sh_median: true },
 			});
 		}
 	});
