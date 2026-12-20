@@ -57,15 +57,20 @@ The GitHub repository contains source files rather than pre-built release bundle
 
 ## Sync Speeds, API Limits & Force Sync
 
-Different data providers enforce different API limits, so streams naturally sync at different speeds:
+Sortium paces each data stream independently based on the limits of its upstream provider:
 
-*   **HowLongToBeat (via Augmented Steam):** Augmented Steam limits each IP to 200 requests/hour (shared with the Augmented Steam browser extension). Sortium enforces a persistent **180 requests/hour** token bucket: small collections (up to **60 games**) load quickly at ~2 seconds per game, after which larger views smoothly shift into steady pacing (~1 game every 30 seconds) so syncing keeps making progress without hitting rate-limit blocks.
-*   **Steam Hunters:** Syncs continuously at ~2 games per second (`500ms`).
+*   **Uncapped streams** fetch continuously at a short fixed interval.
+*   **Quota-managed streams** use a persistent token bucket so small collections sync quickly using a fast burst allowance, while larger collections automatically transition into slower steady pacing instead of hitting rate-limit blocks. **Force Sync** always runs in steady background mode, keeping your burst allowance charged if you open a smaller collection in the meantime.
+
+### Current Built-in Stream Pacing
+
+*   **HowLongToBeat (via Augmented Steam):** Augmented Steam enforces a 200 requests/hour IP limit (shared with its browser extension). Sortium caps itself at **180 requests/hour** with a **60-game fast burst** (`~2s/game`), then shifts smoothly to steady pacing (**~1 game every 30s**).
+*   **Steam Hunters:** Uncapped steady sync at ~2 games per second (`500ms`).
 
 For large libraries, you do not need to wait on a single collection page:
 
 1. Open the Sortium settings and click **Force Sync**.
-2. Leave the Steam client running while the background queue steadily fills your local cache (interactive collections can still use your fast burst allowance in the meantime).
+2. Leave the Steam client running while the background queue steadily fills your local cache (collections you open directly will jump ahead of background sync).
 3. Avoid clearing your cache unnecessarily and keep **Hard cache expiration** set to a comfortable duration so your library sorts instantly on future launches.
 
 ## Documentation
