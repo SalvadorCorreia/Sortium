@@ -2,22 +2,47 @@ import React from 'react';
 import { afterPatch, findModule, findModuleExport, replacePatch, type Patch } from '@steambrew/client';
 import { SortiumDirectionToggle } from '../ui/SortiumDirectionToggle';
 import { SortiumStreamStatus } from '../ui/SortiumStreamStatus';
+import {
+	SortiumCollapsedFilterChips,
+	SortiumFilterSideColumn,
+	type FilterEditorClassMap,
+	type FilterTagClassMap,
+} from '../ui/SortiumFilterControls';
 import { filterNativeSortOptions, formatMetricValue, getMetricValue, resolveSourceStreamId, sortApps } from './sorting';
+import {
+	formatMetricFilterChip,
+	getFilterableMetrics,
+	isCollectionFilterRuleEmpty,
+} from './filtering';
 import { getAvailableStreams, getSettings, saveSettings, subscribeSettings } from '../services/settings';
+import { filterEngine } from '../services/filterEngine';
 import { queueService } from '../services/queue';
 import { logger } from '../services/logger';
 
 let cachedSortingDropdownClass: any = null;
 let cachedSortMetricMemo: any = null;
+let cachedCollectionViewClass: any = null;
+let cachedFilterEditorClass: any = null;
 let cachedSubscriptClass: string | undefined;
 let cachedIconButtonClass: string | undefined;
+let cachedFilterEditorClasses: FilterEditorClassMap = {};
+let cachedFilterTagClasses: FilterTagClassMap = {};
 
 const activePatches: Patch[] = [];
+const patchedTargets = new Set<string>();
 const patchedSortingDropdownInstances = new Set<any>();
+const patchedCollectionViewInstances = new Set<any>();
+const patchedFilterEditorInstances = new Set<any>();
 const autoClearedMetrics = new Set<string>();
+
 let unsubscribeNativeDropdownSettings: (() => void) | null = null;
 let unsubscribeNativeQueueUpdates: (() => void) | null = null;
+let unsubscribeFilterEngineUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+
+let isRenderingCollectionView = false;
+let patchedUiStoreProto: any = null;
+let originalCollectionsAppFilterDesc: PropertyDescriptor | undefined;
 
 function hasAnyActiveCustomMetric(): boolean {
 	const settings = getSettings();
@@ -43,12 +68,93 @@ function resolveSteamModules(): void {
 			(m) => m.__millennium_internal_LibraryItemSortMetric,
 		)?.__millennium_internal_LibraryItemSortMetric;
 	}
+	if (!cachedCollectionViewClass) {
+		cachedCollectionViewClass = findModuleExport(
+			(e: any) => typeof e === 'function' && e.prototype?.BindContainerRef && e.prototype?.FreezeCollection,
+		);
+	}
+	if (!cachedFilterEditorClass) {
+		cachedFilterEditorClass = findModuleExport(
+			(e: any) => typeof e === 'function' && e.prototype?.GetFilterOptions && e.prototype?.OnSaveClick,
+		);
+	}
 	if (!cachedSubscriptClass) {
 		cachedSubscriptClass = findModule((m) => m.LibraryItemBoxSubscript && m.LibraryItemBox)?.LibraryItemBoxSubscript;
 	}
 	if (!cachedIconButtonClass) {
 		cachedIconButtonClass = findModule((m) => m.IconButton)?.IconButton;
 	}
+	if (!cachedFilterEditorClasses.filters) {
+		const filterMod = findModule((m) => m.FilterBucket && m.FilterArea && m.DropDownContainer);
+		if (filterMod) {
+			cachedFilterEditorClasses = {
+				filters: filterMod.Filters,
+				filterBucket: filterMod.FilterBucket,
+				filterBucketLabel: filterMod.FilterBucketLabel,
+				dropDownContainer: filterMod.DropDownContainer,
+			};
+		}
+	}
+	if (!cachedFilterTagClasses.filterTag) {
+		const tagMod = findModule((m) => m.FilterTag && m.FiltertagSpacer);
+		if (tagMod) {
+			cachedFilterTagClasses = {
+				filterTag: tagMod.FilterTag,
+				filterTagSpacer: tagMod.FiltertagSpacer,
+				filterTagError: tagMod.Error,
+			};
+		}
+	}
+}
+
+function patchObserverRender(
+	proto: any,
+	trackedInstances: Set<any>,
+	onRender: (instance: any, callOriginalRender: () => any) => any,
+): Patch {
+	const renderPatch: Patch = replacePatch(proto, 'render', function (this: any, args: any[]): any {
+		trackedInstances.add(this);
+		if (!this._sortiumMobxRender) {
+			const self = this;
+			const origDefineProperty = Object.defineProperty;
+			// MobX @observer lazily defines instance.render as non-configurable on first render; store it on _sortiumMobxRender so prototype patch stays active.
+			Object.defineProperty = function (target: any, prop: PropertyKey, attributes: PropertyDescriptor) {
+				if (target === self && prop === 'render' && typeof attributes.value === 'function') {
+					self._sortiumMobxRender = attributes.value;
+					return target;
+				}
+				return origDefineProperty.call(Object, target, prop, attributes);
+			} as typeof Object.defineProperty;
+
+			try {
+				return renderPatch.original.apply(this, args);
+			} finally {
+				Object.defineProperty = origDefineProperty;
+			}
+		}
+
+		return onRender(this, () => this._sortiumMobxRender.apply(this, args));
+	});
+	return renderPatch;
+}
+
+function forceUpdateTrackedInstances(instances: Set<any>): void {
+	for (const inst of Array.from(instances)) {
+		try {
+			if (inst?.updater?.isMounted && !inst.updater.isMounted(inst)) {
+				instances.delete(inst);
+				continue;
+			}
+			inst.forceUpdate?.();
+		} catch {
+			instances.delete(inst);
+		}
+	}
+}
+
+function forceUpdateFilterViews(): void {
+	forceUpdateTrackedInstances(patchedCollectionViewInstances);
+	forceUpdateTrackedInstances(patchedFilterEditorInstances);
 }
 
 function markShowcaseHeaderMemoBust(fiber: any): void {
@@ -113,6 +219,17 @@ function findCollectionId(startFiber: any): string | null {
 		const id = curr.pendingProps?.strCollectionId ?? curr.memoizedProps?.strCollectionId;
 		if (typeof id === 'string' && id.length > 0) {
 			return id;
+		}
+	}
+	return null;
+}
+
+function findEditorCollectionId(editorInstance: any): string | null {
+	let curr = editorInstance?._reactInternals?.return || editorInstance?._reactInternalFiber?.return;
+	for (let depth = 0; curr && depth < 8; depth++, curr = curr.return) {
+		const coll = curr.pendingProps?.collection ?? curr.memoizedProps?.collection;
+		if (typeof coll?.id === 'string' && coll.id.length > 0) {
+			return coll.id;
 		}
 	}
 	return null;
@@ -595,54 +712,232 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	return vdom;
 }
 
+function transformCollectionViewVdom(instance: any, vdom: any): any {
+	const collectionId = instance?.props?.collectionId;
+	if (!collectionId || typeof collectionStore === 'undefined') return vdom;
+
+	const collection = collectionStore.GetCollection?.(collectionId);
+	if (!collection) return vdom;
+
+	const dropTargetChildren = vdom?.props?.children?.props?.children;
+	if (!Array.isArray(dropTargetChildren)) return vdom;
+
+	// User collections clone collectionsAppFilter via new AppFilter(ToStorageFormat()), which drops a pending Sortium rule wrapper.
+	if (
+		getSettings().syncSidebarFilter !== false &&
+		!collection.bFiltersOnGameListAppType &&
+		typeof uiStore !== 'undefined' &&
+		!uiStore.isCollectionEditorOpen &&
+		uiStore.BIsSearchActive?.() &&
+		filterEngine.hasActivePendingRule()
+	) {
+		const gridEl = dropTargetChildren[2]?.props?.children;
+		if (Array.isArray(gridEl?.props?.appOverviews)) {
+			const originalList = gridEl.props.appOverviews;
+			const filtered = originalList.filter((app: any) => filterEngine.matchesPendingRule(app?.appid));
+			if (filtered.length !== originalList.length) {
+				gridEl.props.appOverviews = filtered;
+				const totalCount = Array.isArray(collection.visibleApps) ? collection.visibleApps.length : originalList.length;
+				const countEl = dropTargetChildren[0]?.props?.children?.[1];
+				if (countEl?.props) {
+					countEl.props.children =
+						filtered.length === totalCount ? ` (${filtered.length})` : ` (${filtered.length}/${totalCount})`;
+				}
+			}
+		}
+	}
+
+	// Append native-styled Sortium summary chips beside Steam's GetCollectionFilterTags pills.
+	if (filterEngine.isEnabled() && collection.bIsDynamic) {
+		const rule = filterEngine.getRule(collectionId);
+		if (!isCollectionFilterRuleEmpty(rule)) {
+			const tagStripChildren = dropTargetChildren[1]?.props?.children?.[0]?.props?.children?.[0]?.props?.children;
+			if (Array.isArray(tagStripChildren)) {
+				const isEditorOpen = Boolean(typeof uiStore !== 'undefined' && uiStore.isCollectionEditorOpen);
+				tagStripChildren.push(
+					<SortiumCollapsedFilterChips
+						key="sortium-filter-chips"
+						includeChips={rule.include.map((id) => ({ id, label: filterEngine.getCollectionName(id) }))}
+						excludeChips={rule.exclude.map((id) => ({ id, label: filterEngine.getCollectionName(id) }))}
+						metricChips={rule.metrics.map((metricRule, index) => ({
+							index,
+							label: formatMetricFilterChip(metricRule),
+						}))}
+						isEditorOpen={isEditorOpen}
+						classes={cachedFilterTagClasses}
+						onRemoveInclude={(id) => filterEngine.removeCollectionRef(collectionId, 'include', id)}
+						onRemoveExclude={(id) => filterEngine.removeCollectionRef(collectionId, 'exclude', id)}
+						onRemoveMetric={(index) => filterEngine.removeMetricPredicate(collectionId, index)}
+					/>,
+				);
+			}
+		}
+	}
+
+	return vdom;
+}
+
+function transformFilterEditorVdom(instance: any, vdom: any): any {
+	if (!filterEngine.isEnabled()) return vdom;
+	const appFilter = instance?.props?.appFilter;
+	// Exclude GamepadUI's modal filter editor, which binds directly to collectionsAppFilter.
+	if (typeof uiStore !== 'undefined' && appFilter && appFilter === uiStore.collectionsAppFilter) {
+		return vdom;
+	}
+
+	const isExistingDynamicEditor = Boolean(instance?.props?.bHideSaveButton);
+	const targetCollectionId = isExistingDynamicEditor ? findEditorCollectionId(instance) : null;
+	if (isExistingDynamicEditor && !targetCollectionId) {
+		return vdom;
+	}
+
+	const rootChildren = vdom?.props?.children;
+	if (!Array.isArray(rootChildren)) return vdom;
+
+	const filtersEl = rootChildren.find(
+		(child: any) =>
+			typeof child?.props?.className === 'string' &&
+			cachedFilterEditorClasses.filters &&
+			child.props.className.includes(cachedFilterEditorClasses.filters),
+	);
+	if (!Array.isArray(filtersEl?.props?.children)) return vdom;
+
+	const rule = targetCollectionId ? filterEngine.getRule(targetCollectionId) : filterEngine.getPendingRule();
+	const collections = filterEngine.getSelectableCollections(targetCollectionId || undefined);
+	const cycleBlockedIds = new Set<string>();
+	if (targetCollectionId) {
+		for (const coll of collections) {
+			if (filterEngine.wouldCreateCycle(targetCollectionId, coll.id)) {
+				cycleBlockedIds.add(coll.id);
+			}
+		}
+	}
+
+	const metricOptions = getFilterableMetrics();
+
+	filtersEl.props.children.push(
+		<SortiumFilterSideColumn
+			key="sortium-filter-column"
+			includeIds={rule.include}
+			excludeIds={rule.exclude}
+			metrics={rule.metrics}
+			collections={collections}
+			cycleBlockedIds={cycleBlockedIds}
+			metricOptions={metricOptions}
+			classes={cachedFilterEditorClasses}
+			onAddCollection={(bucket, refId) => filterEngine.addCollectionRef(targetCollectionId, bucket, refId, appFilter)}
+			onRemoveCollection={(bucket, refId) =>
+				filterEngine.removeCollectionRef(targetCollectionId, bucket, refId, appFilter)
+			}
+			onAddMetric={(predicate) => filterEngine.addMetricPredicate(targetCollectionId, predicate, appFilter)}
+			onRemoveMetric={(index) => filterEngine.removeMetricPredicate(targetCollectionId, index, appFilter)}
+		/>,
+	);
+
+	return vdom;
+}
+
+function installSidebarFilterSyncPatch(): void {
+	if (patchedUiStoreProto || typeof uiStore === 'undefined') return;
+	const proto = Object.getPrototypeOf(uiStore);
+	const desc = Object.getOwnPropertyDescriptor(proto, 'collectionsAppFilter');
+	if (!desc?.get || !desc.configurable) return;
+
+	patchedUiStoreProto = proto;
+	originalCollectionsAppFilterDesc = desc;
+	const origGet = desc.get;
+
+	Object.defineProperty(proto, 'collectionsAppFilter', {
+		configurable: true,
+		enumerable: desc.enumerable,
+		get() {
+			const nativeFilter = origGet.call(this);
+			// Redirect only while Collection View renders so Library Home Showcases remain isolated from sidebar search.
+			// Compare m_currentAppFilter against nativeFilter directly instead of calling BIsSearchActive() to avoid re-entering this getter.
+			if (
+				isRenderingCollectionView &&
+				getSettings().syncSidebarFilter !== false &&
+				!this.isCollectionEditorOpen &&
+				this.m_currentAppFilter &&
+				this.m_currentAppFilter !== nativeFilter
+			) {
+				return this.m_currentAppFilter;
+			}
+			return nativeFilter;
+		},
+		set: desc.set,
+	});
+}
+
+function uninstallSidebarFilterSyncPatch(): void {
+	if (patchedUiStoreProto && originalCollectionsAppFilterDesc) {
+		Object.defineProperty(patchedUiStoreProto, 'collectionsAppFilter', originalCollectionsAppFilterDesc);
+	}
+	patchedUiStoreProto = null;
+	originalCollectionsAppFilterDesc = undefined;
+	isRenderingCollectionView = false;
+}
+
 /**
- * Hooks Steam's native SortingDropDown and LibraryItemSortMetric components using @steambrew/client patchers to support Sortium metrics.
+ * Hooks Steam's native SortingDropDown, LibraryItemSortMetric, Collection View, and Filter Editor components.
  * Takes no arguments and returns nothing.
- * Patches component methods in place and subscribes mounted collection views to settings and queue updates.
+ * Patches component methods in place and subscribes mounted views to settings, filter engine, and queue updates.
  */
 export function injectNativeSortingDropdown() {
-	if (activePatches.length > 0) return;
-
 	try {
 		resolveSteamModules();
 
-		if (cachedSortingDropdownClass?.prototype) {
+		if (cachedSortingDropdownClass?.prototype && !patchedTargets.has('kL')) {
 			// Ensure SortingDropDown re-renders whenever the collection controller re-renders (e.g. when switching collections while eSortBy stays 1).
 			activePatches.push(
 				replacePatch(cachedSortingDropdownClass.prototype, 'shouldComponentUpdate', () => true),
 			);
-
-			const renderPatch: Patch = replacePatch(
-				cachedSortingDropdownClass.prototype,
-				'render',
-				function (this: any, args: any[]): any {
-					patchedSortingDropdownInstances.add(this);
-					if (!this._sortiumMobxRender) {
-						const self = this;
-						const origDefineProperty = Object.defineProperty;
-						// MobX @observer lazily defines instance.render as non-configurable on first render; store it on _sortiumMobxRender so prototype patch stays active.
-						Object.defineProperty = function (target: any, prop: PropertyKey, attributes: PropertyDescriptor) {
-							if (target === self && prop === 'render' && typeof attributes.value === 'function') {
-								self._sortiumMobxRender = attributes.value;
-								return target;
-							}
-							return origDefineProperty.call(Object, target, prop, attributes);
-						} as typeof Object.defineProperty;
-
-						try {
-							return renderPatch.original.apply(this, args);
-						} finally {
-							Object.defineProperty = origDefineProperty;
-						}
-					}
-
-					return transformSortingDropdownVdom(this, this._sortiumMobxRender.apply(this, args));
-				},
+			activePatches.push(
+				patchObserverRender(
+					cachedSortingDropdownClass.prototype,
+					patchedSortingDropdownInstances,
+					(instance, callOriginal) => transformSortingDropdownVdom(instance, callOriginal()),
+				),
 			);
-			activePatches.push(renderPatch);
+			patchedTargets.add('kL');
 		}
 
-		if (cachedSortMetricMemo?.type && cachedSubscriptClass) {
+		if (cachedCollectionViewClass?.prototype && !patchedTargets.has('h3')) {
+			installSidebarFilterSyncPatch();
+			activePatches.push(
+				patchObserverRender(
+					cachedCollectionViewClass.prototype,
+					patchedCollectionViewInstances,
+					(instance, callOriginal) => {
+						if (!patchedUiStoreProto) {
+							installSidebarFilterSyncPatch();
+						}
+						let vdom: any;
+						isRenderingCollectionView = true;
+						try {
+							vdom = callOriginal();
+						} finally {
+							isRenderingCollectionView = false;
+						}
+						return transformCollectionViewVdom(instance, vdom);
+					},
+				),
+			);
+			patchedTargets.add('h3');
+		}
+
+		if (cachedFilterEditorClass?.prototype && !patchedTargets.has('bL')) {
+			activePatches.push(
+				patchObserverRender(
+					cachedFilterEditorClass.prototype,
+					patchedFilterEditorInstances,
+					(instance, callOriginal) => transformFilterEditorVdom(instance, callOriginal()),
+				),
+			);
+			patchedTargets.add('bL');
+		}
+
+		if (cachedSortMetricMemo?.type && cachedSubscriptClass && !patchedTargets.has('Lma')) {
 			activePatches.push(
 				afterPatch(cachedSortMetricMemo, 'type', ([props]: [any], vdom: any) => {
 					const activeMetric = typeof props?.sortByType === 'string' ? props.sortByType : '';
@@ -669,10 +964,18 @@ export function injectNativeSortingDropdown() {
 					);
 				}),
 			);
+			patchedTargets.add('Lma');
 		}
 
 		if (!unsubscribeNativeDropdownSettings) {
-			unsubscribeNativeDropdownSettings = subscribeSettings(forceUpdateNativeCollectionViews);
+			unsubscribeNativeDropdownSettings = subscribeSettings(() => {
+				forceUpdateNativeCollectionViews();
+				forceUpdateFilterViews();
+			});
+		}
+
+		if (!unsubscribeFilterEngineUpdates) {
+			unsubscribeFilterEngineUpdates = filterEngine.subscribe(forceUpdateFilterViews);
 		}
 
 		if (!unsubscribeNativeQueueUpdates) {
@@ -687,12 +990,22 @@ export function injectNativeSortingDropdown() {
 			});
 		}
 	} catch (err) {
-		logger.error('Failed to inject native sorting dropdown hook:', err);
+		logger.error('Failed to inject native Steam hooks:', err);
 	}
 }
 
+function cleanupObserverInstances(instances: Set<any>): void {
+	for (const inst of instances) {
+		try {
+			delete inst.render;
+			delete inst._sortiumMobxRender;
+		} catch {}
+	}
+	instances.clear();
+}
+
 /**
- * Restores patched Steam prototypes, memo components, and subscriptions registered by Sortium injectors.
+ * Restores patched Steam prototypes, memo components, getters, and subscriptions registered by Sortium injectors.
  * Takes no arguments and returns nothing.
  * Cleans up active @steambrew/client patches and listeners when tearing down or resetting views.
  */
@@ -706,18 +1019,18 @@ export function cleanupInjectors() {
 		unsubscribeNativeQueueUpdates = null;
 		unsubscribeNativeDropdownSettings?.();
 		unsubscribeNativeDropdownSettings = null;
+		unsubscribeFilterEngineUpdates?.();
+		unsubscribeFilterEngineUpdates = null;
 
 		activePatches.splice(0).forEach((patch) => patch.unpatch());
+		patchedTargets.clear();
+		uninstallSidebarFilterSyncPatch();
 
-		for (const inst of patchedSortingDropdownInstances) {
-			try {
-				delete inst.render;
-				delete inst._sortiumMobxRender;
-			} catch {}
-		}
-		patchedSortingDropdownInstances.clear();
+		cleanupObserverInstances(patchedSortingDropdownInstances);
+		cleanupObserverInstances(patchedCollectionViewInstances);
+		cleanupObserverInstances(patchedFilterEditorInstances);
 		autoClearedMetrics.clear();
 	} catch (err) {
-		logger.warn('Failed to restore native dropdown patches cleanly:', err);
+		logger.warn('Failed to restore native patches cleanly:', err);
 	}
 }

@@ -279,6 +279,30 @@ export default function SettingsMenu() {
 			</DialogControlsSection>
 
 			<DialogControlsSection>
+				<DialogControlsSectionHeader>Collection Filtering</DialogControlsSectionHeader>
+				<Field
+					label="Sync Sidebar Search & Filters"
+					description="Filter the right-hand Collection View to match active sidebar search text or filters (pauses automatically while editing a dynamic collection)."
+					bottomSeparator="standard"
+				>
+					<Toggle
+						value={settings.syncSidebarFilter}
+						onChange={(checked) => void patchSettings({ syncSidebarFilter: checked })}
+					/>
+				</Field>
+				<Field
+					label="Dynamic Collection Filtering"
+					description="Add Include/Exclude collections and Sortium metric filters inside Steam's Dynamic Collection editor."
+					bottomSeparator="none"
+				>
+					<Toggle
+						value={settings.enableCollectionFiltering}
+						onChange={(checked) => void patchSettings({ enableCollectionFiltering: checked })}
+					/>
+				</Field>
+			</DialogControlsSection>
+
+			<DialogControlsSection>
 				<DialogControlsSectionHeader>Data Management</DialogControlsSectionHeader>
 				<Field
 					label="Soft Cache Expiration (Days)"
