@@ -276,7 +276,11 @@ export function sortApps<
 let cachedStreamsRef: DataStream[] | null = null;
 let cachedMetricTypes = new Map<string, Metric['type']>();
 
-function getMetricType(metricId: string): Metric['type'] {
+/**
+ * Resolves the declared Metric type for a given metric ID from the active stream registry.
+ * Returns the registered type or 'time' if the metric ID is unknown.
+ */
+export function getMetricType(metricId: string): Metric['type'] {
 	const streams = getAvailableStreams();
 	if (streams !== cachedStreamsRef) {
 		cachedStreamsRef = streams;

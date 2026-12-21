@@ -62,6 +62,29 @@ export interface CollectionSortState {
 }
 
 /**
+ * Comparison operators supported by dynamic collection metric filter rules.
+ */
+export type MetricFilterOp = 'lt' | 'lte' | 'gt' | 'gte' | 'has_data' | 'no_data';
+
+/**
+ * A single Sortium metric predicate attached to a dynamic collection rule.
+ */
+export interface MetricFilterRule {
+	metric: string;
+	op: MetricFilterOp;
+	value?: number;
+}
+
+/**
+ * Per-collection filtering rules combining source collection membership and Sortium metric predicates.
+ */
+export interface CollectionFilterRule {
+	include: string[];
+	exclude: string[];
+	metrics: MetricFilterRule[];
+}
+
+/**
  * Defines the user-configurable settings for the Sortium plugin.
  * Persisted to disk via the backend and dictates UI behavior and caching limits.
  */
@@ -73,6 +96,9 @@ export interface PluginSettings {
 	perCollectionSort: boolean;
 	collectionSortStates: Record<string, CollectionSortState>;
 	showcaseSortStates: Record<string, ShowcaseSortState>;
+	syncSidebarFilter: boolean;
+	enableCollectionFiltering: boolean;
+	collectionFilterRules: Record<string, CollectionFilterRule>;
 	softCacheDays: number;
 	hardCacheDays: number;
 	enableLogging: boolean;
@@ -92,6 +118,9 @@ const DEFAULT_SETTINGS: PluginSettings = {
 	perCollectionSort: false,
 	collectionSortStates: {},
 	showcaseSortStates: {},
+	syncSidebarFilter: true,
+	enableCollectionFiltering: true,
+	collectionFilterRules: {},
 	softCacheDays: 30,
 	hardCacheDays: 120,
 	enableLogging: false,
@@ -163,6 +192,7 @@ export function initSettings(): Promise<void> {
 						...res.data,
 						collectionSortStates: normalizeMap<CollectionSortState>(res.data.collectionSortStates),
 						showcaseSortStates: normalizeMap<ShowcaseSortState>(res.data.showcaseSortStates),
+						collectionFilterRules: normalizeMap<CollectionFilterRule>(res.data.collectionFilterRules),
 					};
 					setLoggingEnabled(cachedSettings.enableLogging);
 				} else {

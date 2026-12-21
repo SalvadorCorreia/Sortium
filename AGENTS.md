@@ -30,6 +30,8 @@ Work *with* Steam Millennium and Steam's native React tree, never against them:
   - ESM module namespace exports are read-only/non-configurable getters; only patch class `.prototype` methods or `React.memo.type`.
   - Steam's ESM bundle merges the Library UI into one large chunk (10,000+ exports, hundreds of `React.memo` components). Never locate a target by grabbing the first export matching a generic shape (e.g., `typeof v.type === 'function'`); use unique predicates or Millennium's `__millennium_internal_*` hooks (such as `__millennium_internal_LibraryItemSortMetric`).
   - MobX `@observer` lazily defines a non-configurable `this.render` on first render; intercept that initial `Object.defineProperty` when patching `@observer` class prototypes.
+  - Steam's `@bind` decorator defines **getter-only** (`{ get, set: undefined, configurable: true }`) descriptors on prototypes and locks non-configurable own properties onto instances on first access. Always inspect `Object.getOwnPropertyDescriptor` on both prototype and live instance before patching or wrapping (never assign directly to a prototype-inherited `@bind` property or call `afterPatch` on a getter-only descriptor).
+  - Before writing injected Steam UI, inspect a native sibling element's ancestor DOM class chain and computed styles (`InspectNativeStyleChain` in [`dev/frontend_helper.md`](dev/frontend_helper.md)); Steam styles inputs/dropdowns via ancestor wrapper classes (`FilterBucket`, `DropDownContainer`, `SearchFilterInput`), not standalone leaves.
   - React 18 double-buffers Fibers (`current` vs `alternate`); inspect both when walking `_reactInternals` during render.
 
 ## 4. Separation of Concerns & Code Hygiene
@@ -42,5 +44,5 @@ Follow [`docs/STYLEGUIDE.md`](docs/STYLEGUIDE.md) strictly (especially §5 Anti-
 - **Automated Behavioral Tests:** Run `pnpm test` (`tests/backend.lua` + `tests/frontend.test.mjs`) before declaring any change done. Add/update regression tests for every bug fix or new feature ([`docs/TESTING.md`](docs/TESTING.md)).
 - **Build & Typecheck (Frontend):** Run `pnpm run build` (`millennium-ttc --build prod`) and ensure zero TypeScript/build errors.
 - **Syntax Check (Backend):** Run `luac -p backend/*.lua backend/streams/*.lua backend/streams/*/*.lua` (included in `pnpm run test:backend`).
-- **Live Runtime Verification:** When Steam is running with DevTools enabled, inspect `SharedJSContext` via Chrome DevTools Protocol (`http://localhost:8080/json`).
+- **Live Runtime Verification:** When Steam is running with DevTools enabled (`http://localhost:8080/json`), run `pnpm run verify:live` (or `node dev/verify_live.mjs --reload`) to verify plugin registration, zero uncaught exceptions, Steam runtime seams, interactive callbacks, and rendered layout containment.
 - **Branch Strategy:** Develop on `main` using Conventional Commits and merge into `prod` for releases.

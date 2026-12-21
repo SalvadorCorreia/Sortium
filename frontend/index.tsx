@@ -3,14 +3,28 @@ import { getAvailableStreams, initSettings } from './services/settings';
 import SettingsMenu from './ui/SettingsMenu';
 import { logger } from './services/logger';
 import { injectNativeSortingDropdown, cleanupInjectors } from './utils/injectors';
+import { filterEngine } from './services/filterEngine';
 import { queueService } from './services/queue';
 
 let isDismounted = false;
 
+function startSubsystemsSafely(): void {
+	try {
+		injectNativeSortingDropdown();
+	} catch (err) {
+		logger.error('Failed to start native UI injectors:', err);
+	}
+	try {
+		filterEngine.start();
+	} catch (err) {
+		logger.error('Failed to start FilterEngine:', err);
+	}
+}
+
 async function OnPopupCreation(popup: any) {
 	if (isDismounted) return;
 	if (popup.m_strName === 'SP Desktop_uid0') {
-		injectNativeSortingDropdown();
+		startSubsystemsSafely();
 		if (getAvailableStreams().length === 0) {
 			await initSettings();
 		}
@@ -28,7 +42,7 @@ async function OnPopupCreation(popup: any) {
 
 		if (isDismounted) return;
 
-		injectNativeSortingDropdown();
+		startSubsystemsSafely();
 		logger.info('Steam UI stable. Native collection hooks active.');
 	}
 }
@@ -43,7 +57,7 @@ export default definePlugin(() => {
 
 	isDismounted = false;
 	queueService.mount();
-	injectNativeSortingDropdown();
+	startSubsystemsSafely();
 	void initSettings();
 
 	Millennium.AddWindowCreateHook!(OnPopupCreation);
@@ -54,6 +68,7 @@ export default definePlugin(() => {
 		content: <SettingsMenu />,
 		onDismount() {
 			isDismounted = true;
+			filterEngine.stop();
 			queueService.dismount();
 			cleanupInjectors();
 			logger.info('Frontend plugin dismounted.');
