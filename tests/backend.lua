@@ -102,7 +102,10 @@ local ok, err = pcall(function()
 		assert(initial.data.perCollectionSort == false)
 		assert(initial.data.enabledStreams.hltb == true)
 		assert(initial.data.enabledStreams.calc == false)
+		assert(initial.data.syncSidebarFilter == true)
+		assert(initial.data.enableCollectionFiltering == true)
 		assert(type(initial.data.collectionSortStates) == "table")
+		assert(type(initial.data.collectionFilterRules) == "table")
 
 		local saved = json.decode(SaveSettings(json.encode({
 			enabledStreams = { steam = true, hltb = true, sh = false },
@@ -115,6 +118,15 @@ local ok, err = pcall(function()
 				["type-games"] = { metric = "", sortDirection = "desc", nativeSortBy = 5 },
 			},
 			showcaseSortStates = { ["1"] = { metric = "hltb_main", sortDirection = "asc" } },
+			syncSidebarFilter = false,
+			enableCollectionFiltering = true,
+			collectionFilterRules = {
+				["uc-short"] = {
+					include = { "uc-backlog" },
+					exclude = { "uc-done" },
+					metrics = { { metric = "hltb_main", op = "lt", value = 10 } },
+				},
+			},
 			softCacheDays = 15,
 			hardCacheDays = 60,
 			enableLogging = true,
@@ -125,10 +137,17 @@ local ok, err = pcall(function()
 		assert(reloaded.data.sortDirection == "desc")
 		assert(reloaded.data.lastUsedMetric == "hltb_main")
 		assert(reloaded.data.perCollectionSort == true)
+		assert(reloaded.data.syncSidebarFilter == false)
+		assert(reloaded.data.enableCollectionFiltering == true)
 		assert(reloaded.data.collectionSortStates["uc-backlog"].metric == "hltb_main")
 		assert(reloaded.data.collectionSortStates["type-games"].nativeSortBy == 5)
 		assert(reloaded.data.showcaseSortStates["1"].sortDirection == "asc")
+		assert(reloaded.data.collectionFilterRules["uc-short"].include[1] == "uc-backlog")
+		assert(reloaded.data.collectionFilterRules["uc-short"].exclude[1] == "uc-done")
+		assert(reloaded.data.collectionFilterRules["uc-short"].metrics[1].metric == "hltb_main")
+		assert(reloaded.data.collectionFilterRules["uc-short"].metrics[1].value == 10)
 		assert(settings.merge_defaults({ sortDirection = "asc" }).sortDirection == "asc")
+		assert(settings.merge_defaults({}).syncSidebarFilter == true)
 	end)
 
 	run_test("HLTB stream computes all_styles average for full, partial, and empty payloads", function()
