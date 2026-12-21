@@ -168,3 +168,18 @@ Before patching any Steam module, four runtime invariants must be respected:
     - `l7` evaluates `s == null || s == 10 || s == 1` as `false`, cleanly suppressing overlapping friends-playing icons just like native Steam sorts (`2`, `4`, `5`, etc.).
     - `Lma`'s native `switch (sortByType)` hits `default: return null` without assertions or warnings.
   - Patching `Lma` via `afterPatch(cachedSortMetricMemo, 'type', ...)` intercepts string `sortByType` values when `props.context === 1` (`InCollection`) and returns `<div id={props.id} className={cachedSubscriptClass} onClick={props.onClick}>{metricText}</div>` in the exact native DOM slot — preserving hover selectors (`:has(~ .LibraryItemBoxSubscript:hover)`), click-to-open behavior, `aria-labelledby`, and per-showcase / per-collection isolation with zero global state.
+
+### Pillar 5: Sidebar Search/Filter Sync & Dynamic Collection Filtering
+- **Reference Targets**:
+  - **Collection View (`h3`)**: Resolved via `findModuleExport((e) => typeof e === 'function' && e.prototype?.BindContainerRef && e.prototype?.FreezeCollection)`.
+  - **Dynamic Collection Filter Editor (`bL`)**: Resolved via `findModuleExport((e) => typeof e === 'function' && e.prototype?.GetFilterOptions && e.prototype?.OnSaveClick)`.
+  - **CSS Class Maps**: Resolved once at module scope via `findModule((m) => m.FilterBucket && m.FilterArea && m.DropDownContainer)` and `findModule((m) => m.FilterTag && m.FiltertagSpacer)`.
+- **Sidebar Search & Filter Sync (`syncSidebarFilter`)**:
+  - `h3.prototype.render` shares the same MobX `@observer` lazy `this.render` interception helper (`patchObserverRender`) as `SortingDropDown`.
+  - During `h3`'s native render pass only (`isRenderingCollectionView === true`), the configurable getter `Object.getPrototypeOf(uiStore).collectionsAppFilter` redirects to `this.m_currentAppFilter` when `syncSidebarFilter` is enabled, `!this.isCollectionEditorOpen`, and `this.m_currentAppFilter !== nativeFilter` (comparing directly against the original getter result to avoid re-entering `collectionsAppFilter` via `BIsSearchActive()`).
+  - Library Home Showcases (`W3`) read `collectionsAppFilter` outside `h3` and remain completely isolated.
+- **Dynamic Collection Filter Engine (`frontend/services/filterEngine.ts`)**:
+  - Waits for Steam's MobX stores using plain `.size > 0` signals (avoiding `instanceof Map` on MobX `ObservableMap` and avoiding early MobX computed evaluation before boot completes).
+  - Wraps dynamic collection `m_filter` instances with a prototype-linked stand-in forwarding own keys/symbols (`ToStorageFormat()` stays pure native Steam Cloud data), overriding `bIsEmpty` (returning `false` while a Sortium rule is active so rule-only collections evaluate) and defining `Matches` / `MatchesScored` / `ToStorageFormat` via `Object.defineProperty` (avoiding Steam's getter-only `@bind` prototype accessors) using microtask-cached membership `Set`s ($O(N + M)$) and Sortium metric predicates (`frontend/utils/filtering.ts`).
+  - Patches `MergeFromStorageFormat`, `FreezeToStatic`, `SaveCollection`, `DeleteCollection`, and `ResetSearch` via `patchPrototypeMethod()` (supporting both plain methods and Steam's configurable getter-only `@bind` descriptors without locking non-configurable own properties onto instances).
+  - Inside `bL.prototype.render` (excluding the GamepadUI modal where `props.appFilter === uiStore.collectionsAppFilter`), appends a right-hand `SortiumFilterSideColumn` (`Exclude collections`, `Include collections`, and `Sortium metrics`) inside `div.Filters` using Steam's native `FilterBucket`, `FilterBucketLabel`, and `DropDownContainer` classes, and appends native `.FilterTag` summary chips into `h3`'s dynamic collection subheader.

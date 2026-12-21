@@ -9,6 +9,7 @@ pnpm test                # Run both offline backend and frontend test suites
 pnpm run test:backend    # Lua syntax check (luac -p) + tests/backend.lua
 pnpm run test:frontend   # Node built-in test runner on tests/frontend.test.mjs
 pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & HowLongToBeat
+pnpm run verify:live     # Strict CDP live-Steam smoke check (pass --reload to test latest build)
 ```
 
 ## Suite Layout
@@ -26,9 +27,14 @@ pnpm run test:hltb-live  # Live network smoke check against Augmented Steam & Ho
   - Settings pub/sub, concurrent `initSettings()` deduplication, and rollback protection (`settings.ts`).
   - Non-Steam shortcut skipping (`sh`) vs. `display_name` forwarding (`hltb`), backend deferred pacing without error/rate-limit tripping, background `Force Sync` low-priority queuing with active-view promotion, soft-expired `CACHED` display preservation and non-promotion of soft refreshes/retries, `clearMemoryCache()` in-flight discard, `mount()`/`dismount()` symmetry, zero idle `notify()` re-render loops, non-destructive cache merging, and dismount flush (`queue.ts`).
   - Library Home showcase & Collection View fiber syncing, React 18 double-buffered showcase header memo busting, live-fiber fallback priority, Asc/Desc toggling, `LibraryItemSortMetric` capsule badges (including multi-memo ESM chunk isolation), `Settings -> Storage` exclusion, failed `SaveSettings` rollback-loop guard, and Per-Collection Sort isolation (`injectors.tsx`).
+  - Pure dynamic collection filtering utilities: rule normalization/deduplication, direct & transitive cycle detection, topological ordering, empty-include handling, metric operator unit conversion, and filterable metric listing (`filtering.ts`).
+  - `FilterEngine` lifecycle & MobX-safe `m_filter` wrapping: `ObservableMap` readiness, zero-flicker `MergeFromStorageFormat` re-wrap, `FreezeToStatic` snapshot preservation, `DeleteCollection` pruning, pending sidebar search rule transfer on `SaveCollection`, `ResetSearch` cleanup, and toggle/teardown restoration (`filterEngine.ts`).
+  - Collection View sidebar search sync (including editor pause and showcase isolation), dynamic collection subheader `FilterTag` chips, and `bL` Filter Editor injection vs. GamepadUI modal exclusion (`injectors.tsx`).
 
 ## When to Add Tests
 
 - **Every bug fix:** Add a regression test that would have failed before the fix.
 - **Every new feature or stream:** Test routing rules, parsing edge cases, and failure/rate-limit behavior before testing manually in Steam.
 - **Paired negative boundary tests:** Whenever a rule states *"promote / clear / trigger X when condition A holds"*, add a paired test proving X does **not** fire for lookalike condition B (e.g., Force Sync items promote on active view, while soft-expired refreshes and transient retries in `lowPriority` do not; `ClearCache` discards in-flight results instead of persisting them).
+- **Steam mock fidelity:** Mirror real Steam runtime constraints in `tests/frontend.test.mjs` — getter-only `@bind` prototype descriptors (`defineSteamBoundMethod`), pre-boot locked non-configurable own properties, MobX `ObservableMap` (not `instanceof Map`), and both `Matches` and `MatchesScored`. Never replace a real Steam descriptor constraint with a plain writable ES6 method in mocks.
+- **Strict live verification (`dev/verify_live.mjs`):** Before shipping changes that touch Steam prototypes, MobX stores, or injected UI, run `pnpm run verify:live` against a running Steam client. It fails immediately on any `Runtime.exceptionThrown` or CDP `exceptionDetails`, verifies `MILLENNIUM_SIDEBAR_NAVIGATION_PANELS.sortium` registration, exercises live interactive callbacks (not just VDOM rendering), and checks rendered inputs for horizontal overflow.

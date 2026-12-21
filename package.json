@@ -12,7 +12,8 @@
 		"test:backend": "luac -p backend/*.lua backend/streams/*.lua backend/streams/*/*.lua && lua tests/backend.lua",
 		"test:frontend": "node --test tests/frontend.test.mjs",
 		"test:hltb-live": "lua tests/hltb_live.lua",
-		"test": "pnpm run test:backend && pnpm run test:frontend"
+		"test": "pnpm run test:backend && pnpm run test:frontend",
+		"verify:live": "node dev/verify_live.mjs"
 	},
 	"devDependencies": {
 		"@steambrew/client": "^5.8.5",

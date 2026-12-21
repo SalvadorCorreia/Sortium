@@ -356,3 +356,64 @@ window.ListMillenniumInternals = function() {
     return internals;
 };
 ```
+
+---
+
+### InspectSteamDescriptors
+
+Inspects property descriptors on **both** a live Steam object instance and its prototype chain before patching or wrapping methods. Catches Steam's getter-only `@bind` prototype accessors (`{ get, set: undefined }`) and pre-boot non-configurable own properties (`{ writable: false, configurable: false }`) that cause `afterPatch` or direct `wrapper[prop] = ...` assignments to throw in strict mode.
+
+```javascript
+window.InspectSteamDescriptors = function(instanceOrProto, ...propNames) {
+    const isInstance = instanceOrProto && Object.getPrototypeOf(instanceOrProto) !== Object.prototype;
+    const proto = isInstance ? Object.getPrototypeOf(instanceOrProto) : instanceOrProto;
+    const summarize = (d) =>
+        d ? { hasValue: 'value' in d, writable: Boolean(d.writable), hasGet: typeof d.get === 'function', hasSet: typeof d.set === 'function', configurable: Boolean(d.configurable) } : null;
+
+    const rows = propNames.flat().map((prop) => {
+        const own = isInstance ? summarize(Object.getOwnPropertyDescriptor(instanceOrProto, prop)) : null;
+        const onProto = proto ? summarize(Object.getOwnPropertyDescriptor(proto, prop)) : null;
+        const getterOnlyOnProto = Boolean(onProto?.hasGet && !onProto?.hasSet);
+        const lockedOnInstance = Boolean(own && !own.writable && !own.configurable);
+        return { prop, own, onProto, getterOnlyOnProto, lockedOnInstance };
+    });
+    console.table(rows.map(({ prop, getterOnlyOnProto, lockedOnInstance, onProto, own }) => ({
+        prop,
+        protoGetterOnly: getterOnlyOnProto,
+        protoWritable: onProto?.writable ?? null,
+        protoConfigurable: onProto?.configurable ?? null,
+        ownLocked: lockedOnInstance,
+        hasOwn: Boolean(own),
+    })));
+    return rows;
+};
+```
+
+---
+
+### InspectNativeStyleChain
+
+Run in the `Steam` window DevTools console on a native sibling element (e.g. a native dropdown or text input) before building injected UI. Prints the ancestor class chain and computed styles so you reuse Steam's real styling wrapper classes (such as `FilterBucket` + `DropDownContainer`) instead of rendering unstyled or mismatched controls.
+
+```javascript
+window.InspectNativeStyleChain = function(el, depth = 5) {
+    const rows = [];
+    let cur = el;
+    for (let i = 0; cur && i < depth; i++, cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        const r = cur.getBoundingClientRect();
+        rows.push({
+            level: i,
+            tag: cur.tagName,
+            className: cur.className,
+            bg: cs.backgroundColor,
+            color: cs.color,
+            fontSize: cs.fontSize,
+            minWidth: cs.minWidth,
+            rect: `${Math.round(r.width)}x${Math.round(r.height)}`,
+        });
+    }
+    console.table(rows);
+    return rows;
+};
+```

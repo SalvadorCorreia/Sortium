@@ -48,6 +48,7 @@ Before merging changes to queues, caches, settings, or React injectors, check th
 * **Audit every writer on shared state:** When adding a consumer rule or clear path to a shared structure (`cache`, `lowPriority`, `settings`, `quota`), list every existing writer and guard in-flight async work with generation counters (`cacheGeneration`, `saveGeneration`) so stale results cannot write back after a reset or newer save.
 * **Idempotent re-entry:** Steam's React UI re-renders and re-invokes handlers (`enqueue`, `initSettings`, patched `render`) repeatedly with identical inputs. Calling any handler twice in a row — or cycling `dismount()` → `mount()` — must remain a safe no-op.
 * **Linear complexity on full libraries:** Libraries can hold 1,000–5,000+ games. Never run linear array scans (`.includes`, `.filter`, `.find`, `.flatMap`) inside per-AppID loops or `.sort()` comparators when a `Set`, cached `Map`, or precomputed sort key achieves $O(1)$ / $O(N)$.
+* **Isolate subsystem startup in `definePlugin()`:** Guard optional UI/engine hooks (`injectNativeSortingDropdown()`, `filterEngine.start()`) with isolated error boundaries so a Steam client update breaking one hook never aborts plugin registration or locks the user out of Settings.
 
 ## 7. Millennium Plugin Review Compliance
 

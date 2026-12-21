@@ -10,6 +10,8 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 *   **HowLongToBeat Sorting:** Sort visible games by Main Story, Main + Extras, Completionist, or All Styles timeframes, including non-Steam shortcuts. Primary lookups use the Augmented Steam API (`api.augmentedsteam.com`) with an automatic direct HowLongToBeat fallback for non-Steam games and titles missing from Augmented Steam (subject to HowLongToBeat anti-bot/rate-limit rules).
 *   **Steam Hunters Sorting:** Sort visible games by Median Time, Fastest Time, Hunter Points, SteamDB Rating, or Achievement count.
 *   **Arithmetic (Experimental, Opt-In):** Disabled by default in settings. Adds derived sorting metrics computed from your Steam playtime, Steam achievements, and cached HLTB / Steam Hunters data — Main Story Remaining, Completionist Remaining, Estimated Completion Progress, Hunter Points / Hour, and Achievements / Hour — with achievement counts and Done / Past Estimate states right on the capsules and shelves.
+*   **Dynamic Collection Filtering:** Adds native-styled **Exclude collections**, **Include collections**, and **Sortium metrics** (`<`, `<=`, `>`, `>=`, `Has data`, `No data`) controls directly into Steam's **Library Filters** / Dynamic Collection editor, with cycle protection, native subheader filter pills, and clean Steam Cloud compatibility.
+*   **Sidebar Search & Filter Sync:** Automatically filters the right-hand Collection View (including **Games**) to match your active left-sidebar search text or filters, pausing automatically while editing a dynamic collection.
 
 ## Usage
 
@@ -28,6 +30,7 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 Sortium provides several customization options through the settings page. Users can customize:
 *   **Data Streams & Metrics:** Enable or disable specific data providers (including Steam's native sort options and the opt-in **Arithmetic (Experimental)** stream) and their individual metrics. Streams with extra context expose collapsible details panels (such as HowLongToBeat sync/source details and Arithmetic calculation formulas).
 *   **Sorting Behavior:** Optionally enable **Per-Collection Sort** so each Steam collection remembers its own sort option and direction independently instead of sharing one global sort.
+*   **Collection Filtering:** Independently toggle **Sync Sidebar Search & Filters** and **Dynamic Collection Filtering** (both enabled by default).
 *   **Data Management:** Adjust Soft and Hard cache expiration days to control background data fetching. You can also manually Force Sync the library or clear the local cache.
 *   **Advanced & Debugging:** Toggle developer logging and view current internal states.
 
