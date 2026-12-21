@@ -28,6 +28,9 @@ let savedDiskSettings = {
 	perCollectionSort: false,
 	collectionSortStates: {},
 	showcaseSortStates: {},
+	syncSidebarFilter: true,
+	enableCollectionFiltering: true,
+	collectionFilterRules: {},
 	softCacheDays: 30,
 	hardCacheDays: 120,
 	enableLogging: false,
@@ -189,10 +192,94 @@ const MockSortMetricMemo = {
 	type: (props) => (typeof props?.sortByType === 'number' && props.sortByType !== 1 ? { type: 'div', props: { children: 'native' } } : null),
 };
 
+class MockCollectionView {
+	BindContainerRef() {}
+	FreezeCollection() {}
+	render() {
+		const self = this;
+		const reactiveRender = () => {
+			const coll = global.collectionStore?.GetCollection?.(self.props.collectionId);
+			const activeFilter = global.uiStore?.collectionsAppFilter;
+			const apps = (coll?.visibleApps || []).filter((app) => activeFilter?.Matches(app) !== false);
+			const total = (coll?.visibleApps || []).length;
+			const countText = apps.length === total ? ` (${apps.length})` : ` (${apps.length}/${total})`;
+			return {
+				type: 'ScrollPanel',
+				props: {
+					children: {
+						type: 'DropTarget',
+						props: {
+							children: [
+								{ type: 'Header', props: { children: [{ type: 'div', props: { children: coll?.displayName } }, { type: 'SectionCount', props: { children: countText } }] } },
+								coll?.bIsDynamic
+									? {
+											type: 'Fragment',
+											props: {
+												children: [
+													{
+														type: 'div',
+														props: {
+															children: [{ type: 'div', props: { children: [{ type: 'NativeTag', props: {} }] } }],
+														},
+													},
+													{ type: 'EditorWrapper', props: { collection: coll } },
+												],
+											},
+										}
+									: false,
+								{ type: 'Provider', props: { children: { type: 'Grid', props: { appOverviews: apps } } } },
+							],
+						},
+					},
+				},
+			};
+		};
+		Object.defineProperty(this, 'render', { value: reactiveRender, configurable: false, writable: false });
+		return reactiveRender();
+	}
+}
+
+class MockFilterEditor {
+	GetFilterOptions() {
+		return [];
+	}
+	OnSaveClick() {}
+	render() {
+		const reactiveRender = () => ({
+			type: 'div',
+			props: {
+				children: [
+					false,
+					{ type: 'div', props: { className: 'filters-cls', children: [] } },
+					{
+						type: 'div',
+						props: {
+							className: 'search-boxes-cls',
+							'flow-children': 'column',
+							children: [
+								{ type: 'StoreTags', props: {} },
+								{ type: 'Friends', props: {} },
+							],
+						},
+					},
+					false,
+					{ type: 'Buttons', props: {} },
+				],
+			},
+		});
+		Object.defineProperty(this, 'render', { value: reactiveRender, configurable: false, writable: false });
+		return reactiveRender();
+	}
+}
+
 function makePatch(obj, prop, fn, mode) {
 	const orig = obj[prop];
 	obj[prop] = function (...args) {
 		if (mode === 'replace') return fn.call(this, args);
+		if (mode === 'before') {
+			fn.call(this, args);
+			return orig.apply(this, args);
+		}
 		return fn.call(this, args, orig.apply(this, args));
 	};
 	return {
@@ -227,6 +314,8 @@ const origModuleLoad = Module._load;
 let settingsMod;
 let queueMod;
 let sortingMod;
+let filteringMod;
+let filterEngineMod;
 let injectorsMod;
 
 before(async () => {
@@ -251,6 +340,9 @@ before(async () => {
 			path.join(ROOT_DIR, 'frontend/services/settings.ts'),
 			path.join(ROOT_DIR, 'frontend/services/queue.ts'),
 			path.join(ROOT_DIR, 'frontend/utils/sorting.ts'),
+			path.join(ROOT_DIR, 'frontend/utils/filtering.ts'),
+			path.join(ROOT_DIR, 'frontend/services/filterEngine.ts'),
+			path.join(ROOT_DIR, 'frontend/ui/SortiumFilterControls.tsx'),
 			path.join(ROOT_DIR, 'frontend/utils/injectors.tsx'),
 		],
 		{ cwd: ROOT_DIR, stdio: 'pipe' },
@@ -260,8 +352,13 @@ before(async () => {
 		if (request === '@steambrew/client') {
 			return {
 				callable: (name) => (args) => rpcHandlers[name](args),
+				DialogButton: () => null,
+				Dropdown: () => null,
 				Focusable: () => null,
-				findModuleExport: (pred) => (pred(MockSortingDropDown) ? MockSortingDropDown : null),
+				IconsModule: { Close: () => null },
+				TextField: () => null,
+				findModuleExport: (pred) =>
+					[MockSortingDropDown, MockCollectionView, MockFilterEditor].find(pred) || null,
 				findModule: (pred) =>
 					[
 						{
@@ -270,7 +367,20 @@ before(async () => {
 						},
 						{ LibraryItemBoxSubscript: 'sub-cls', LibraryItemBox: 'box-cls' },
 						{ IconButton: 'icon-btn-cls' },
+						{
+							Filters: 'filters-cls',
+							FilterBucket: 'bucket-cls',
+							FilterBucketLabel: 'bucket-label-cls',
+							FilterArea: 'area-cls',
+							DropDownContainer: 'dropdown-container-cls',
+						},
+						{
+							FilterTag: 'filter-tag-cls',
+							FiltertagSpacer: 'filter-tag-spacer-cls',
+							Error: 'filter-tag-error-cls',
+						},
 					].find(pred) || null,
+				beforePatch: (o, p, fn) => makePatch(o, p, fn, 'before'),
 				replacePatch: (o, p, fn) => makePatch(o, p, fn, 'replace'),
 				afterPatch: (o, p, fn) => makePatch(o, p, fn, 'after'),
 			};
@@ -317,14 +427,19 @@ before(async () => {
 	settingsMod = cjsRequire(path.join(TMP_OUT, 'services/settings.js'));
 	queueMod = cjsRequire(path.join(TMP_OUT, 'services/queue.js'));
 	sortingMod = cjsRequire(path.join(TMP_OUT, 'utils/sorting.js'));
+	filteringMod = cjsRequire(path.join(TMP_OUT, 'utils/filtering.js'));
+	filterEngineMod = cjsRequire(path.join(TMP_OUT, 'services/filterEngine.js'));
 	injectorsMod = cjsRequire(path.join(TMP_OUT, 'utils/injectors.js'));
 
 	await settingsMod.initSettings();
 });
 
 after(() => {
+	filterEngineMod?.filterEngine.stop();
 	injectorsMod?.cleanupInjectors();
 	queueMod?.queueService.dismount();
+	delete global.collectionStore;
+	delete global.uiStore;
 	Module._load = origModuleLoad;
 	fs.rmSync(TMP_OUT, { recursive: true, force: true });
 });
@@ -1086,6 +1201,544 @@ describe('native Steam injectors', () => {
 				lastUsedMetric: '',
 				sortDirection: '',
 			});
+		}
+	});
+});
+
+describe('filtering utilities', () => {
+	test('normalizes rules, deduplicates collection and metric entries, and rejects malformed predicates', () => {
+		const normalized = filteringMod.normalizeCollectionFilterRule({
+			include: ['a', 'a', '', 123, 'b'],
+			exclude: ['b', 'c', 'c'],
+			metrics: [
+				{ metric: 'hltb_main', op: 'lt', value: 10 },
+				{ metric: 'hltb_main', op: 'lt', value: 10 },
+				{ metric: 'hltb_main', op: 'has_data', value: 999 },
+				{ metric: 'hltb_main', op: 'lt', value: 'not-a-number' },
+				{ metric: '', op: 'gt', value: 5 },
+				{ metric: 'hltb_main', op: 'bogus', value: 5 },
+			],
+		});
+
+		assert.deepEqual(normalized.include, ['a', 'b']);
+		// IDs present in include are stripped from exclude to avoid self-contradictory overlap.
+		assert.deepEqual(normalized.exclude, ['c']);
+		assert.deepEqual(normalized.metrics, [
+			{ metric: 'hltb_main', op: 'lt', value: 10 },
+			{ metric: 'hltb_main', op: 'has_data' },
+		]);
+		assert.equal(filteringMod.isCollectionFilterRuleEmpty(normalized), false);
+		assert.equal(filteringMod.isCollectionFilterRuleEmpty(filteringMod.createEmptyFilterRule()), true);
+	});
+
+	test('detects direct and transitive cycles and orders rule dependencies topologically', () => {
+		const rules = {
+			A: { include: ['B'], exclude: [], metrics: [] },
+			B: { include: [], exclude: ['C'], metrics: [] },
+			C: { include: [], exclude: [], metrics: [{ metric: 'hltb_main', op: 'lt', value: 10 }] },
+		};
+
+		assert.equal(filteringMod.wouldCreateCollectionCycle('A', 'A', rules), true);
+		assert.equal(filteringMod.wouldCreateCollectionCycle('C', 'A', rules), true);
+		assert.equal(filteringMod.wouldCreateCollectionCycle('B', 'A', rules), true);
+		assert.equal(filteringMod.wouldCreateCollectionCycle('A', 'C', rules), false);
+
+		const order = filteringMod.getTopologicalRuleOrder(rules);
+		assert.ok(order.indexOf('C') < order.indexOf('B'));
+		assert.ok(order.indexOf('B') < order.indexOf('A'));
+	});
+
+	test('evaluates include/exclude (including empty include -> 0 matches) and metric operators with unit conversion', () => {
+		const metrics = {
+			440: { hltb_main: 120, calc_points_per_hour: 150 }, // 2h, 150 pts/hr
+			620: { hltb_main: 600, calc_points_per_hour: 300 }, // 10h, 300 pts/hr
+			730: {}, // missing
+		};
+		const resolveMetric = (metricId, appId) => metrics[appId]?.[metricId] ?? null;
+
+		// Empty included collection must match 0 games rather than falling back to all games.
+		assert.equal(
+			filteringMod.evaluateCollectionFilterMatch(
+				440,
+				{ include: ['empty-col'], exclude: [], metrics: [] },
+				new Set(),
+				new Set(),
+				resolveMetric,
+			),
+			false,
+		);
+
+		// Include + Exclude + time metric (< 5h -> converts 120m to 2h).
+		const comboRule = {
+			include: ['backlog'],
+			exclude: ['done'],
+			metrics: [{ metric: 'hltb_main', op: 'lt', value: 5 }],
+		};
+		assert.equal(
+			filteringMod.evaluateCollectionFilterMatch(440, comboRule, new Set([440, 620, 730]), new Set([620]), resolveMetric),
+			true,
+		);
+		assert.equal(
+			filteringMod.evaluateCollectionFilterMatch(620, comboRule, new Set([440, 620, 730]), new Set([620]), resolveMetric),
+			false,
+		);
+		// Missing value never matches numeric comparison operators, only no_data.
+		assert.equal(
+			filteringMod.evaluateCollectionFilterMatch(730, comboRule, new Set([440, 620, 730]), new Set(), resolveMetric),
+			false,
+		);
+		assert.equal(
+			filteringMod.evaluateMetricFilterRule({ metric: 'hltb_main', op: 'no_data' }, null, 'time'),
+			true,
+		);
+		assert.equal(
+			filteringMod.evaluateMetricFilterRule({ metric: 'hltb_main', op: 'has_data' }, 600, 'time'),
+			true,
+		);
+		assert.equal(
+			filteringMod.evaluateMetricFilterRule({ metric: 'hltb_main', op: 'lte', value: 10 }, 600, 'time'),
+			true,
+		);
+		assert.equal(
+			filteringMod.evaluateMetricFilterRule({ metric: 'calc_points_per_hour', op: 'gte', value: 250 }, 300, 'rate'),
+			true,
+		);
+	});
+
+	test('formats metric filter chips and lists only enabled non-native metrics', () => {
+		assert.equal(
+			filteringMod.formatMetricFilterChip({ metric: 'hltb_main', op: 'lt', value: 10 }),
+			'HLTB Main Story < 10h',
+		);
+		assert.equal(
+			filteringMod.formatMetricFilterChip({ metric: 'hltb_main', op: 'has_data' }),
+			'HLTB Main Story: Has data',
+		);
+		assert.equal(
+			filteringMod.formatMetricFilterChip({ metric: 'calc_points_per_hour', op: 'gte', value: 250 }),
+			'CALC Hunter Points / Hour >= 250 pts/hr',
+		);
+
+		const options = filteringMod.getFilterableMetrics();
+		assert.ok(options.some((o) => o.id === 'hltb_main' && o.unitLabel === 'hrs'));
+		assert.equal(options.some((o) => o.id === 'steam_1'), false);
+		assert.equal(options.some((o) => o.id === 'calc_story_remaining'), false);
+	});
+});
+
+function createMockSteamStores() {
+	const allAppObjects = [
+		{ appid: 440, display_name: 'Team Fortress 2', sort_as: 'team fortress 2' },
+		{ appid: 620, display_name: 'Portal 2', sort_as: 'portal 2' },
+		{ appid: 730, display_name: 'Counter-Strike 2', sort_as: 'counter-strike 2' },
+	];
+
+	// Mirror Steam's @bind decorator: getter-only configurable prototype descriptors that lock non-configurable own properties on first access.
+	const defineSteamBoundMethod = (proto, name, fn) => {
+		Object.defineProperty(proto, name, {
+			configurable: true,
+			enumerable: false,
+			get() {
+				const bound = fn.bind(this);
+				if (!Object.prototype.hasOwnProperty.call(this, name)) {
+					Object.defineProperty(this, name, { value: bound });
+				}
+				return bound;
+			},
+		});
+	};
+
+	class MockAppFilter {
+		constructor(spec = {}) {
+			this.m_filterSpec = { strSearchText: spec.strSearchText || '', filterGroups: spec.filterGroups || [] };
+			this.searchText = this.m_filterSpec.strSearchText;
+		}
+		get bIsEmpty() {
+			return !this.searchText && this.m_filterSpec.filterGroups.length === 0;
+		}
+	}
+	defineSteamBoundMethod(MockAppFilter.prototype, 'Matches', function (app) {
+		const text = this.searchText.toLowerCase();
+		if (!text) return true;
+		return app.display_name.toLowerCase().includes(text);
+	});
+	defineSteamBoundMethod(MockAppFilter.prototype, 'MatchesScored', function (app) {
+		return this.Matches(app) ? 1 : 0;
+	});
+	defineSteamBoundMethod(MockAppFilter.prototype, 'ToStorageFormat', function () {
+		return { strSearchText: this.searchText, filterGroups: [...this.m_filterSpec.filterGroups] };
+	});
+
+	class MockCollection {
+		constructor(id, name, appIds, dynamicFilter = undefined, bFiltersOnGameListAppType = false) {
+			this.id = id;
+			this.displayName = name;
+			this.bFiltersOnGameListAppType = bFiltersOnGameListAppType;
+			this.apps = new Set(appIds);
+			this.m_setAddedManually = new Set(dynamicFilter ? [] : appIds);
+			let backingFilter = dynamicFilter;
+			Object.defineProperty(this, 'm_filter', {
+				configurable: false,
+				enumerable: true,
+				get() {
+					return backingFilter;
+				},
+				set(v) {
+					backingFilter = v;
+				},
+			});
+		}
+		get bIsDynamic() {
+			return Boolean(this.m_filter);
+		}
+		get allApps() {
+			return allAppObjects.filter((a) => this.apps.has(a.appid));
+		}
+		get visibleApps() {
+			return this.allApps;
+		}
+		UpdateAllApps() {
+			if (!this.m_filter) {
+				this.apps = new Set(this.m_setAddedManually);
+				return;
+			}
+			const next = new Set(this.m_setAddedManually);
+			if (!this.m_filter.bIsEmpty) {
+				for (const app of allAppObjects) {
+					if (this.m_filter.Matches(app)) next.add(app.appid);
+				}
+			}
+			this.apps = next;
+		}
+		FreezeToStatic() {
+			this.m_filter = undefined;
+			this.m_setAddedManually = new Set(this.apps);
+			this.UpdateAllApps();
+		}
+	}
+
+	const map = new Map();
+	const collBacklog = new MockCollection('uc-backlog', 'Backlog', [440, 620]);
+	const collDone = new MockCollection('uc-done', 'Done', [620]);
+	const collDyn = new MockCollection('uc-dyn', 'Dynamic Short', [], new MockAppFilter());
+	const collGames = new MockCollection('type-games', 'Games', [440, 620, 730], undefined, true);
+	for (const c of [collBacklog, collDone, collDyn, collGames]) map.set(c.id, c);
+
+	// Mirror MobX ObservableMap (NOT instanceof Map) to verify readiness checks do not rely on instanceof Map.
+	const observableStorageMap = {
+		get size() {
+			return map.size;
+		},
+	};
+
+	defineSteamBoundMethod(MockCollection.prototype, 'MergeFromStorageFormat', function (spec) {
+		this.m_filter = spec?.filterSpec ? new MockAppFilter(spec.filterSpec) : undefined;
+		this.UpdateAllApps();
+	});
+
+	class MockCollectionStore {
+		constructor() {
+			this.m_mapCollectionsFromStorage = observableStorageMap;
+			this.allAppsCollection = collGames;
+		}
+		get userCollections() {
+			return [collBacklog, collDone, collDyn].filter((c) => map.has(c.id));
+		}
+		GetCollection(id) {
+			return map.get(id) || null;
+		}
+	}
+	defineSteamBoundMethod(MockCollectionStore.prototype, 'SaveCollection', function (coll) {
+		map.set(coll.id, coll);
+	});
+	defineSteamBoundMethod(MockCollectionStore.prototype, 'DeleteCollection', function (id) {
+		map.delete(id);
+	});
+
+	const baseFilter = new MockAppFilter();
+	class MockUiStore {
+		constructor() {
+			this.m_collectionsAppFilter = baseFilter;
+			this.m_currentAppFilter = baseFilter;
+			this.isCollectionEditorOpen = false;
+		}
+		get collectionsAppFilter() {
+			return this.m_collectionsAppFilter;
+		}
+		get currentAppFilter() {
+			return this.m_currentAppFilter;
+		}
+		BIsSearchActive() {
+			return this.m_currentAppFilter !== this.collectionsAppFilter;
+		}
+		StartSearchByType(filter) {
+			this.m_currentAppFilter = filter;
+		}
+	}
+	defineSteamBoundMethod(MockUiStore.prototype, 'ResetSearch', function () {
+		this.m_currentAppFilter = this.m_collectionsAppFilter;
+	});
+
+	return {
+		MockAppFilter,
+		MockCollection,
+		collectionStore: new MockCollectionStore(),
+		uiStore: new MockUiStore(),
+		collections: { collBacklog, collDone, collDyn, collGames },
+	};
+}
+
+describe('FilterEngine service', () => {
+	test('wraps m_filter, re-wraps on MergeFromStorageFormat, freezes cleanly, prunes deleted collections, and transfers pending rules on SaveCollection', async () => {
+		const env = createMockSteamStores();
+		global.collectionStore = env.collectionStore;
+		global.uiStore = env.uiStore;
+
+		await queueMod.queueService.enqueue([440, 620], 'hltb');
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			enableCollectionFiltering: true,
+			collectionFilterRules: {},
+		});
+
+		const engine = new filterEngineMod.FilterEngine();
+		try {
+			engine.start();
+			assert.equal(engine.isReady(), true);
+
+			// Include uc-backlog (440, 620), Exclude uc-done (620), and Metric HLTB Main < 5h -> only 440 (2h) matches.
+			await engine.setRule('uc-dyn', {
+				include: ['uc-backlog'],
+				exclude: ['uc-done'],
+				metrics: [{ metric: 'hltb_main', op: 'lt', value: 5 }],
+			});
+			assert.equal(env.collections.collDyn.m_filter.bIsEmpty, false);
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+			assert.deepEqual(env.collections.collDyn.m_filter.ToStorageFormat(), { strSearchText: '', filterGroups: [] });
+
+			// Steam MergeFromStorageFormat replaces m_filter; our afterPatch re-wraps immediately without losing filtered apps.
+			env.collections.collDyn.MergeFromStorageFormat({ filterSpec: { strSearchText: '', filterGroups: [] } });
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+
+			// Deleting uc-done prunes it from uc-dyn's exclude list and refreshes uc-dyn (still filtered by < 5h so 620 at 10h stays out).
+			env.collectionStore.DeleteCollection('uc-done');
+			await new Promise((r) => setTimeout(r, 15));
+			assert.deepEqual(engine.getRule('uc-dyn').exclude, []);
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+
+			// FreezeToStatic preserves the already-filtered snapshot ([440]) and removes the dynamic rule cleanly.
+			env.collections.collDyn.FreezeToStatic();
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(env.collections.collDyn.bIsDynamic, false);
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+			assert.equal(filteringMod.isCollectionFilterRuleEmpty(engine.getRule('uc-dyn')), true);
+
+			// Pending sidebar search rule activates live search and attaches synchronously on SaveCollection.
+			const freshSearchFilter = new env.MockAppFilter();
+			engine.addMetricPredicate(null, { metric: 'hltb_main', op: 'lt', value: 5 }, freshSearchFilter);
+			assert.equal(engine.hasActivePendingRule(), true);
+			assert.equal(env.uiStore.BIsSearchActive(), true);
+			assert.equal(env.uiStore.currentAppFilter.Matches({ appid: 440, display_name: 'Team Fortress 2' }), true);
+			assert.equal(env.uiStore.currentAppFilter.Matches({ appid: 620, display_name: 'Portal 2' }), false);
+			assert.equal(env.uiStore.currentAppFilter.MatchesScored({ appid: 440, display_name: 'Team Fortress 2' }), 1);
+			assert.equal(env.uiStore.currentAppFilter.MatchesScored({ appid: 620, display_name: 'Portal 2' }), 0);
+
+			const newlySaved = new env.MockCollection('uc-new-dyn', 'New Dynamic', [], env.uiStore.currentAppFilter);
+			env.collectionStore.SaveCollection(newlySaved);
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(engine.hasActivePendingRule(), false);
+			assert.equal(engine.getRule('uc-new-dyn').metrics.length, 1);
+			assert.deepEqual(Array.from(newlySaved.apps), [440]);
+
+			// Disabling enableCollectionFiltering unwraps m_filter cleanly; re-enabling re-applies.
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enableCollectionFiltering: false,
+			});
+			assert.equal(newlySaved.m_filter.bIsEmpty, true);
+			assert.deepEqual(Array.from(newlySaved.apps), []);
+
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enableCollectionFiltering: true,
+			});
+			assert.deepEqual(Array.from(newlySaved.apps), [440]);
+
+			// ResetSearch clears any active pending rule.
+			engine.addCollectionRef(null, 'include', 'uc-backlog', new env.MockAppFilter());
+			assert.equal(engine.hasActivePendingRule(), true);
+			env.uiStore.ResetSearch();
+			assert.equal(engine.hasActivePendingRule(), false);
+		} finally {
+			engine.stop();
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enableCollectionFiltering: true,
+				collectionFilterRules: {},
+			});
+			delete global.collectionStore;
+			delete global.uiStore;
+		}
+	});
+
+	test('handles pre-boot locked own collection methods and async initSettings metric rule loading cleanly', async () => {
+		const env = createMockSteamStores();
+		global.collectionStore = env.collectionStore;
+		global.uiStore = env.uiStore;
+
+		// Simulate Steam pre-boot state: own MergeFromStorageFormat and FreezeToStatic are already locked non-configurable on the instance.
+		void env.collections.collDyn.MergeFromStorageFormat;
+		const origFreeze = env.collections.collDyn.FreezeToStatic.bind(env.collections.collDyn);
+		Object.defineProperty(env.collections.collDyn, 'FreezeToStatic', {
+			value: function () {
+				origFreeze();
+				// Mirror Steam's b7.FreezeToStatic() calling this.Save() -> collectionStore.SaveCollection(this).
+				env.collectionStore.SaveCollection(env.collections.collDyn);
+			},
+			writable: false,
+			configurable: false,
+		});
+
+		queueMod.queueService.clearMemoryCache();
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			enableCollectionFiltering: true,
+			collectionFilterRules: {},
+		});
+
+		const engine = new filterEngineMod.FilterEngine();
+		try {
+			// Start engine BEFORE settings contain the persisted metric rule (mirrors early boot before initSettings finishes).
+			engine.start();
+			assert.equal(engine.isReady(), true);
+
+			savedDiskSettings = {
+				...savedDiskSettings,
+				enableCollectionFiltering: true,
+				collectionFilterRules: {
+					'uc-dyn': {
+						include: ['uc-backlog'],
+						exclude: [],
+						metrics: [{ metric: 'hltb_main', op: 'lt', value: 5 }],
+					},
+				},
+			};
+			await settingsMod.initSettings();
+			// Wait for background GetCacheBatch to resolve from mocked disk cache (440=120m=2h, 620=600m=10h).
+			await new Promise((r) => setTimeout(r, 40));
+			assert.equal(queueMod.queueService.hasCacheEntry('hltb', 440), true);
+
+			// Refresh applies metric filter: only 440 (2h < 5h) matches inside uc-backlog.
+			env.collections.collDyn.UpdateAllApps();
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+
+			// FreezeToStatic on a pre-boot locked instance cleans up the rule via SaveCollection while keeping [440].
+			env.collections.collDyn.FreezeToStatic();
+			await new Promise((r) => setTimeout(r, 20));
+			assert.equal(env.collections.collDyn.bIsDynamic, false);
+			assert.deepEqual(Array.from(env.collections.collDyn.apps), [440]);
+			assert.equal(filteringMod.isCollectionFilterRuleEmpty(engine.getRule('uc-dyn')), true);
+		} finally {
+			engine.stop();
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enableCollectionFiltering: true,
+				collectionFilterRules: {},
+			});
+			delete global.collectionStore;
+			delete global.uiStore;
+		}
+	});
+});
+
+describe('Collection View & Filter Editor injectors', () => {
+	test('syncs sidebar search to Collection View, pauses while editing, injects collapsed chips and Filter Editor buckets, and restores cleanly', async () => {
+		const env = createMockSteamStores();
+		global.collectionStore = env.collectionStore;
+		global.uiStore = env.uiStore;
+
+		await queueMod.queueService.enqueue([440, 620], 'hltb');
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			syncSidebarFilter: true,
+			enableCollectionFiltering: true,
+			collectionFilterRules: {
+				'uc-dyn': {
+					include: ['uc-backlog'],
+					exclude: ['uc-done'],
+					metrics: [{ metric: 'hltb_main', op: 'lt', value: 10 }],
+				},
+			},
+		});
+
+		injectorsMod.cleanupInjectors();
+		filterEngineMod.filterEngine.start();
+		injectorsMod.injectNativeSortingDropdown();
+
+		try {
+			// Activate sidebar text search for "Portal"
+			const searchFilter = new env.MockAppFilter({ strSearchText: 'Portal' });
+			env.uiStore.StartSearchByType(searchFilter);
+
+			// Outside Collection View render (e.g. Library Home Showcases), collectionsAppFilter returns the native unfiltered AppFilter.
+			assert.equal(env.uiStore.collectionsAppFilter.searchText, '');
+
+			// Inside Collection View ("Games"), collectionsAppFilter redirects to sidebar search without infinite recursion.
+			const view = new MockCollectionView();
+			view.props = { collectionId: 'type-games' };
+			view.render();
+			const gamesVdom = view.render();
+			const gridApps = gamesVdom.props.children.props.children[2].props.children.props.appOverviews;
+			assert.deepEqual(gridApps.map((a) => a.appid), [620]);
+
+			// Opening the dynamic collection editor pauses sidebar search sync.
+			env.uiStore.isCollectionEditorOpen = true;
+			const pausedVdom = view.render();
+			const pausedApps = pausedVdom.props.children.props.children[2].props.children.props.appOverviews;
+			assert.deepEqual(pausedApps.map((a) => a.appid), [440, 620, 730]);
+			env.uiStore.isCollectionEditorOpen = false;
+
+			// Dynamic collection subheader receives native-styled SortiumCollapsedFilterChips.
+			const dynView = new MockCollectionView();
+			dynView.props = { collectionId: 'uc-dyn' };
+			env.uiStore.ResetSearch();
+			dynView.render();
+			const dynVdom = dynView.render();
+			const tagChildren = dynVdom.props.children.props.children[1].props.children[0].props.children[0].props.children;
+			assert.equal(tagChildren.length, 2);
+			assert.equal(tagChildren[1].props.includeChips[0].label, 'Backlog');
+			assert.equal(tagChildren[1].props.excludeChips[0].label, 'Done');
+			assert.equal(tagChildren[1].props.metricChips[0].label, 'HLTB Main Story < 10h');
+
+			// Existing dynamic collection editor receives Sortium's right-hand column inside div.Filters.
+			const editor = new MockFilterEditor();
+			editor.props = { appFilter: env.collections.collDyn.m_filter, bHideSaveButton: true };
+			editor._reactInternals = { return: { memoizedProps: { collection: env.collections.collDyn } } };
+			editor.render();
+			const editorVdom = editor.render();
+			const filtersChildren = editorVdom.props.children[1].props.children;
+			assert.equal(filtersChildren.length, 1);
+			assert.deepEqual(filtersChildren[0].props.includeIds, ['uc-backlog']);
+			assert.deepEqual(filtersChildren[0].props.excludeIds, ['uc-done']);
+			assert.equal(filtersChildren[0].props.metrics.length, 1);
+
+			// GamepadUI filter modal (appFilter === uiStore.collectionsAppFilter) is untouched.
+			const gamepadEditor = new MockFilterEditor();
+			gamepadEditor.props = { appFilter: env.uiStore.collectionsAppFilter };
+			gamepadEditor.render();
+			const gamepadVdom = gamepadEditor.render();
+			assert.equal(gamepadVdom.props.children[1].props.children.length, 0);
+		} finally {
+			filterEngineMod.filterEngine.stop();
+			injectorsMod.cleanupInjectors();
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				syncSidebarFilter: true,
+				enableCollectionFiltering: true,
+				collectionFilterRules: {},
+			});
+			delete global.collectionStore;
+			delete global.uiStore;
 		}
 	});
 });
