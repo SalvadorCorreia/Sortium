@@ -75,6 +75,22 @@ end
 package.preload["json"] = function()
 	return json
 end
+package.preload["fs"] = function()
+	return {
+		join = function(a, b)
+			return a .. "/" .. b
+		end,
+		rename = os.rename,
+		remove = os.remove,
+	}
+end
+package.preload["millennium"] = function()
+	return {
+		get_install_path = function()
+			return tmpdir
+		end,
+	}
+end
 package.preload["http"] = function()
 	return { request = curl_request }
 end

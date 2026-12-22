@@ -1,14 +1,11 @@
+local fs = require("fs")
 local json = require("json")
 local logger = require("logger")
-
-local ok_fs, fs = pcall(require, "fs")
-local ok_millennium, millennium = pcall(require, "millennium")
+local millennium = require("millennium")
 
 local M = {}
 
-local QUOTA_PATH = (ok_fs and ok_millennium and type(fs) == "table" and type(millennium) == "table" and type(millennium.get_install_path) == "function")
-		and fs.join(millennium.get_install_path(), "quota.json")
-	or nil
+local QUOTA_PATH = fs.join(millennium.get_install_path(), "quota.json")
 
 local state_cache = nil
 local clock_fn = os.time
@@ -16,11 +13,6 @@ local EPSILON = 1e-6
 
 local function load_state()
 	if state_cache then
-		return state_cache
-	end
-
-	if not QUOTA_PATH then
-		state_cache = {}
 		return state_cache
 	end
 
@@ -40,9 +32,6 @@ end
 
 local function save_state(state)
 	state_cache = state
-	if not QUOTA_PATH then
-		return true
-	end
 
 	local tmp_path = QUOTA_PATH .. ".tmp"
 	local file, err = io.open(tmp_path, "w")
@@ -54,11 +43,10 @@ local function save_state(state)
 	file:write(json.encode(state))
 	file:close()
 
-	-- Try atomic POSIX rename first; remove target and retry for Windows compatibility.
-	local success, rename_err = os.rename(tmp_path, QUOTA_PATH)
+	local success, rename_err = fs.rename(tmp_path, QUOTA_PATH)
 	if not success then
-		os.remove(QUOTA_PATH)
-		success, rename_err = os.rename(tmp_path, QUOTA_PATH)
+		fs.remove(QUOTA_PATH)
+		success, rename_err = fs.rename(tmp_path, QUOTA_PATH)
 	end
 	if not success then
 		logger:error("Failed to rename temporary Sortium quota file: " .. tostring(rename_err))

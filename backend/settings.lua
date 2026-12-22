@@ -96,11 +96,10 @@ function M.save(new_settings)
 	file:write(json.encode(merged))
 	file:close()
 
-	-- Try atomic POSIX rename first; remove target and retry for Windows compatibility.
-	local success, rename_err = os.rename(tmp_path, SETTINGS_PATH)
+	local success, rename_err = fs.rename(tmp_path, SETTINGS_PATH)
 	if not success then
-		os.remove(SETTINGS_PATH)
-		success, rename_err = os.rename(tmp_path, SETTINGS_PATH)
+		fs.remove(SETTINGS_PATH)
+		success, rename_err = fs.rename(tmp_path, SETTINGS_PATH)
 	end
 	if not success then
 		logger:error("Failed to rename temporary Sortium settings file: " .. tostring(rename_err))

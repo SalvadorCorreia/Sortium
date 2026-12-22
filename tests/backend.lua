@@ -22,6 +22,8 @@ package.preload["fs"] = function()
 		join = function(a, b)
 			return a .. "/" .. b
 		end,
+		rename = os.rename,
+		remove = os.remove,
 	}
 end
 package.preload["logger"] = function()

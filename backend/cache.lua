@@ -65,11 +65,10 @@ local function save_chunk(stream_id, chunk_id, data)
 	file:write(json.encode(data))
 	file:close()
 
-	-- Try atomic POSIX rename first; remove target and retry for Windows compatibility.
-	local success, rename_err = os.rename(tmp_path, path)
+	local success, rename_err = fs.rename(tmp_path, path)
 	if not success then
-		os.remove(path)
-		success, rename_err = os.rename(tmp_path, path)
+		fs.remove(path)
+		success, rename_err = fs.rename(tmp_path, path)
 	end
 	if not success then
 		logger:error("Failed to rename temporary cache chunk file: " .. tostring(rename_err))
@@ -197,9 +196,9 @@ function M.clear_stream(stream_id)
 
 	memory_cache[stream_id] = nil
 	for i = 0, NUM_CHUNKS - 1 do
-		os.remove(get_chunk_path(stream_id, i))
+		fs.remove(get_chunk_path(stream_id, i))
 	end
-	os.remove(fs.join(INSTALL_PATH, "cache_" .. stream_id .. ".json"))
+	fs.remove(fs.join(INSTALL_PATH, "cache_" .. stream_id .. ".json"))
 
 	logger:info("Sortium: Cleared chunked cache for stream " .. stream_id)
 	return true
