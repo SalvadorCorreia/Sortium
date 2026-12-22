@@ -3,7 +3,7 @@
 This document outlines the reverse-engineered native Steam client architecture for **Sortium**, verified directly against the running Steam client runtime via the Chrome DevTools Protocol (`http://localhost:8080/json`).
 
 > [!IMPORTANT]
-> **ESM Bundle & Dynamic Module Resolution**: Steam ships its Library UI as ES module chunks (e.g., `library.js` and a single large Library UI chunk such as `chunk~5ad53110ba.js` with 10,000+ exports and hundreds of `React.memo` components). Minified symbol names (`kL`, `can`, `man`, `fan`, `W3`, `N1i`, `l7`, `Lma`) are build-specific artifacts shown here for reference. Production code **must** resolve targets once at module scope via `@steambrew/client` (`findModule`, `findModuleExport`) using unique predicates or Millennium's AST-matched `__millennium_internal_*` exports — never by assuming a chunk contains only one component of a given shape.
+> **ESM Bundle & Dynamic Module Resolution**: Steam ships its Library UI as ES module chunks (e.g., `library.js` and a single large Library UI chunk such as `chunk~5ad53110ba.js` with 10,000+ exports and hundreds of `React.memo` components). Minified symbol names (`kL`, `can`, `man`, `fan`, `W3`, `N1i`, `l7`, `Lma`, `h3`, `bL`, `b7`, `Xj`) are build-specific artifacts shown here for reference. Production code **must** resolve targets once at module scope via `@steambrew/client` (`findModule`, `findModuleExport`) using unique predicates or Millennium's AST-matched `__millennium_internal_*` exports — never by assuming a chunk contains only one component of a given shape.
 
 ---
 
@@ -85,7 +85,7 @@ sequenceDiagram
 
 ## 3. ESM Bundle & MobX Runtime Constraints
 
-Before patching any Steam module, four runtime invariants must be respected:
+Before patching any Steam module, five runtime invariants must be respected:
 
 1. **ESM Module Namespace Exports are Non-Configurable**:
    Steam's ES module namespaces expose live export bindings as non-configurable, read-only getters. Plain exported functions **cannot** be overwritten on the module namespace (`afterPatch(mod, 'fn')` throws `TypeError`).
@@ -101,10 +101,13 @@ Before patching any Steam module, four runtime invariants must be respected:
    - **Implication**: Inside `replacePatch(kL.prototype, 'render', ...)`, intercepting that initial `Object.defineProperty` call to store the reactive render function on `this._sortiumMobxRender` prevents `this.render` from being locked as an own property on the instance, keeping the prototype patch active across all subsequent renders.
 4. **Production React VDOM Mutability**:
    Steam ships production React (`react-jsx-runtime.production.min.js`), where `Object.isFrozen(vdom.props)` and `Object.isFrozen(vdom.props.children)` are `false`. Mutating `dropdownEl.props` and `vdom.props.children` in place inside `replacePatch` / `afterPatch` avoids `React.cloneElement` allocations entirely.
+5. **Steam `@bind` Getter-Only Prototype Descriptors & Pre-Boot Locked Instances**:
+   Steam's `@bind` decorator defines `{ get, set: undefined, configurable: true }` accessors on prototypes (e.g., `MergeFromStorageFormat`, `SaveCollection`, `DeleteCollection`, `ResetSearch`, `Matches`, `MatchesScored`, `ToStorageFormat`) that lazily lock a non-configurable own property onto each instance on first access.
+   - **Implication**: Inspect `Object.getOwnPropertyDescriptor` on both prototype and live instance before patching or wrapping. Never call `afterPatch` directly on a getter-only descriptor or assign `wrapper[prop] = ...` on an object inheriting a `@bind` getter — wrap the prototype getter (intercepting `@bind`'s `Object.defineProperty` so `unpatch()` stays reversible) or define overrides via `Object.defineProperties`.
 
 ---
 
-## 4. The 4 Verified Integration Pillars
+## 4. The 5 Verified Integration Pillars
 
 ### Pillar 1: Dropdown Injection & Option Filtering
 - **Reference Target**: `SortingDropDown` class (`kL` in the Library UI chunk).
@@ -180,6 +183,6 @@ Before patching any Steam module, four runtime invariants must be respected:
   - Library Home Showcases (`W3`) read `collectionsAppFilter` outside `h3` and remain completely isolated.
 - **Dynamic Collection Filter Engine (`frontend/services/filterEngine.ts`)**:
   - Waits for Steam's MobX stores using plain `.size > 0` signals (avoiding `instanceof Map` on MobX `ObservableMap` and avoiding early MobX computed evaluation before boot completes).
-  - Wraps dynamic collection `m_filter` instances with a prototype-linked stand-in forwarding own keys/symbols (`ToStorageFormat()` stays pure native Steam Cloud data), overriding `bIsEmpty` (returning `false` while a Sortium rule is active so rule-only collections evaluate) and defining `Matches` / `MatchesScored` / `ToStorageFormat` via `Object.defineProperty` (avoiding Steam's getter-only `@bind` prototype accessors) using microtask-cached membership `Set`s ($O(N + M)$) and Sortium metric predicates (`frontend/utils/filtering.ts`).
+  - Wraps dynamic collection `m_filter` instances with a prototype-linked stand-in forwarding own keys/symbols (`ToStorageFormat()` stays pure native Steam Cloud data), overriding `bIsEmpty` (returning `false` while a Sortium rule is active so rule-only collections evaluate) and defining `Matches` / `MatchesScored` / `ToStorageFormat` via `Object.defineProperties` (avoiding Steam's getter-only `@bind` prototype accessors) using microtask-cached membership `Set`s ($O(N + M)$) and Sortium metric predicates (`frontend/utils/filtering.ts`).
   - Patches `MergeFromStorageFormat`, `FreezeToStatic`, `SaveCollection`, `DeleteCollection`, and `ResetSearch` via `patchPrototypeMethod()` (supporting both plain methods and Steam's configurable getter-only `@bind` descriptors without locking non-configurable own properties onto instances).
   - Inside `bL.prototype.render` (excluding the GamepadUI modal where `props.appFilter === uiStore.collectionsAppFilter`), appends a right-hand `SortiumFilterSideColumn` (`Exclude collections`, `Include collections`, and `Sortium metrics`) inside `div.Filters` using Steam's native `FilterBucket`, `FilterBucketLabel`, and `DropDownContainer` classes, and appends native `.FilterTag` summary chips into `h3`'s dynamic collection subheader.

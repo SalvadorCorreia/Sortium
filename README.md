@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A Millennium plugin that adds advanced collection sorting for the Steam client.
+A Millennium plugin that adds external completion/achievement sorting, dynamic collection filtering, and sidebar search sync to the Steam client.
 
 ## Features
 
@@ -18,6 +18,8 @@ A Millennium plugin that adds advanced collection sorting for the Steam client.
 1. Navigate to any Collection or Library Home shelf in your Steam Library.
 2. Open the native **Sort By** dropdown menu to select your preferred Sortium or Steam sort option.
 3. Click the arrow icon next to the dropdown to toggle between ascending and descending order.
+4. Open Steam's **Library Filters** pane (or edit any Dynamic Collection) to add **Exclude collections**, **Include collections**, or **Sortium metrics** rules, then click **Save as Dynamic Collection** to persist them.
+5. Type in the left-sidebar search box or apply sidebar filters and click **Games** (or any collection) to view only the matching games in the main grid.
 
 ![Sortium Sort By Dropdown](screenshots/sort-dropdown.png)
 
