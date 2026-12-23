@@ -269,11 +269,15 @@ function findSortingTarget(dropdownInstance: any): SortingTarget | null {
 		}
 		if (Array.isArray(sectionsB)) {
 			if (isFreshSortArray(sectionsB)) {
-				return { type: 'collection', zeFiber: curr.alternate.sibling, collectionId: findCollectionId(curr) };
+				return {
+					type: 'collection',
+					zeFiber: curr.alternate.sibling,
+					collectionId: findCollectionId(curr.alternate) ?? findCollectionId(curr),
+				};
 			}
 			if (!fallbackGridFiber) {
 				fallbackGridFiber = curr.alternate.sibling;
-				fallbackGridParent = curr;
+				fallbackGridParent = curr.alternate;
 			}
 		}
 
@@ -663,14 +667,17 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 	dropdownEl.props.rgOptions = filteredOptions;
 	dropdownEl.props.selectedOption = resolvedSelection;
 	dropdownEl.props.onChange = (option: any, ...args: any[]) => {
+		// Re-resolve live target at click time so sidebar navigation cannot save under the previous collection's ID.
+		const liveTarget = findSortingTarget(instance) || target;
+		const liveTargetKey = resolveTargetState(liveTarget).targetKey;
 		const isCustom = typeof option?.data === 'string';
 		const nextMetric = isCustom ? option.data : '';
 		const nextDirection = option?.defaultDir || (option?.data === 1 ? 'asc' : 'desc');
 		const nextNativeSortBy = !isCustom && typeof option?.data === 'number' ? option.data : undefined;
 		if (nextMetric) {
-			autoClearedMetrics.delete(`${targetKey}:${nextMetric}`);
+			autoClearedMetrics.delete(`${liveTargetKey}:${nextMetric}`);
 		}
-		persistSortState(target, nextMetric, nextDirection, nextNativeSortBy);
+		persistSortState(liveTarget, nextMetric, nextDirection, nextNativeSortBy);
 
 		if (typeof origOnChange === 'function') {
 			origOnChange(isCustom ? { ...option, data: 1 } : option, ...args);
@@ -684,10 +691,12 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 			direction={activeSortDirection}
 			className={cachedIconButtonClass}
 			onToggle={() => {
+				const liveTarget = findSortingTarget(instance) || target;
+				const liveState = resolveTargetState(liveTarget);
 				const nextDirection = activeSortDirection === 'asc' ? 'desc' : 'asc';
-				const keepMetric = isShowcase || usePerCollection ? activeMetric : undefined;
-				const keepNative = usePerCollection && !activeMetric ? nativeSortBy : undefined;
-				persistSortState(target, keepMetric, nextDirection, keepNative);
+				const keepMetric = liveTarget.type === 'showcase' || liveState.usePerCollection ? activeMetric : undefined;
+				const keepNative = liveState.usePerCollection && !activeMetric ? nativeSortBy : undefined;
+				persistSortState(liveTarget, keepMetric, nextDirection, keepNative);
 			}}
 		/>,
 	);

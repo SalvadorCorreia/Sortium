@@ -1193,6 +1193,53 @@ describe('native Steam injectors', () => {
 				MockSortMetricMemo.type({ context: 1, app: { appid: 620 }, sortByType: colC.gridFiber.pendingProps.eSortBy }),
 				null,
 			);
+
+			// Navigating between collections: alternate WIP fiber carries the new strCollectionId and click-time re-resolution prevents writing to the previous collection.
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				collectionSortStates: {
+					...settingsMod.getSettings().collectionSortStates,
+					favorite: { metric: 'sh_median', sortDirection: 'desc' },
+				},
+			});
+			const navDd = new MockSortingDropDown();
+			navDd.props = { initialValue: 1, onSortChangeCallback: () => {} };
+			const oldSections = [{ subSectionName: 'A', children: [{ m_overview: { appid: 440, sort_as: 'a' } }] }];
+			Object.defineProperty(oldSections, '_sortiumStateKey', { value: 'stale', enumerable: false, configurable: true });
+			const freshSections = [{ subSectionName: 'A', children: [{ m_overview: { appid: 620, sort_as: 'b' } }] }];
+			const oldParent = {
+				sibling: { pendingProps: { appOverviews: [{ appid: 440 }], childSections: oldSections, eSortBy: 1 } },
+				return: { memoizedProps: { strCollectionId: 'favorite' } },
+			};
+			const wipParent = {
+				sibling: { pendingProps: { appOverviews: [{ appid: 620 }], childSections: freshSections, eSortBy: 1 } },
+				return: { pendingProps: { strCollectionId: 'uc-second' } },
+				alternate: oldParent,
+			};
+			oldParent.alternate = wipParent;
+			navDd._reactInternals = { return: oldParent };
+			navDd.render();
+			const navVdom = navDd.render();
+			// During pre-commit navigation render, target resolves to uc-second (not favorite's sh_median).
+			assert.equal(navVdom.props.children[1].props.selectedOption, 1);
+
+			// After React commits, _reactInternals points to wipParent (uc-second); clicking onChange saves to uc-second and preserves favorite.
+			navDd._reactInternals = { return: wipParent };
+			navVdom.props.children[1].props.onChange({ data: 4 });
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.nativeSortBy, 4);
+			assert.equal(settingsMod.getSettings().collectionSortStates['favorite']?.metric, 'sh_median');
+
+			// Even if the fiber tree commits a third collection before the user clicks the stale closure, onChange writes to the live collection.
+			navDd._reactInternals = {
+				return: {
+					sibling: { pendingProps: { appOverviews: [{ appid: 620 }], childSections: freshSections, eSortBy: 1 } },
+					return: { memoizedProps: { strCollectionId: 'uc-third' } },
+					alternate: wipParent,
+				},
+			};
+			navVdom.props.children[1].props.onChange({ data: 'hltb_main', defaultDir: 'desc' });
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-third']?.metric, 'hltb_main');
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.nativeSortBy, 4);
 		} finally {
 			await settingsMod.saveSettings({
 				...settingsMod.getSettings(),
