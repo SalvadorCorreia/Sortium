@@ -1738,11 +1738,19 @@ describe('Collection View & Filter Editor injectors', () => {
 			const gridApps = gamesVdom.props.children.props.children[2].props.children.props.appOverviews;
 			assert.deepEqual(gridApps.map((a) => a.appid), [620]);
 
-			// Opening the dynamic collection editor pauses sidebar search sync.
+			// Steam's global isCollectionEditorOpen pauses sync on dynamic collections, but must NOT freeze static collections or Games.
 			env.uiStore.isCollectionEditorOpen = true;
-			const pausedVdom = view.render();
-			const pausedApps = pausedVdom.props.children.props.children[2].props.children.props.appOverviews;
-			assert.deepEqual(pausedApps.map((a) => a.appid), [440, 620, 730]);
+			const gamesWhileEditorFlagStale = view.render();
+			const gamesApps = gamesWhileEditorFlagStale.props.children.props.children[2].props.children.props.appOverviews;
+			assert.deepEqual(gamesApps.map((a) => a.appid), [620]);
+
+			const dynViewPaused = new MockCollectionView();
+			dynViewPaused.props = { collectionId: 'uc-dyn' };
+			dynViewPaused.render();
+			const dynPausedVdom = dynViewPaused.render();
+			const dynPausedApps = dynPausedVdom.props.children.props.children[2].props.children.props.appOverviews;
+			// uc-dyn matches [440] under its own rule; while editing uc-dyn, sidebar search "Portal" must not filter it out.
+			assert.deepEqual(dynPausedApps.map((a) => a.appid), [440]);
 			env.uiStore.isCollectionEditorOpen = false;
 
 			// Dynamic collection subheader receives native-styled SortiumCollapsedFilterChips.

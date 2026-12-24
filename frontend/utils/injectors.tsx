@@ -41,6 +41,7 @@ let unsubscribeFilterEngineUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
 let isRenderingCollectionView = false;
+let isRenderingDynamicCollection = false;
 let patchedUiStoreProto: any = null;
 let originalCollectionsAppFilterDesc: PropertyDescriptor | undefined;
 
@@ -736,7 +737,7 @@ function transformCollectionViewVdom(instance: any, vdom: any): any {
 		getSettings().syncSidebarFilter !== false &&
 		!collection.bFiltersOnGameListAppType &&
 		typeof uiStore !== 'undefined' &&
-		!uiStore.isCollectionEditorOpen &&
+		!(collection.bIsDynamic && uiStore.isCollectionEditorOpen) &&
 		uiStore.BIsSearchActive?.() &&
 		filterEngine.hasActivePendingRule()
 	) {
@@ -862,11 +863,12 @@ function installSidebarFilterSyncPatch(): void {
 		get() {
 			const nativeFilter = origGet.call(this);
 			// Redirect only while Collection View renders so Library Home Showcases remain isolated from sidebar search.
+			// Steam's isCollectionEditorOpen is global and persists across navigation, so only pause when viewing a dynamic collection.
 			// Compare m_currentAppFilter against nativeFilter directly instead of calling BIsSearchActive() to avoid re-entering this getter.
 			if (
 				isRenderingCollectionView &&
 				getSettings().syncSidebarFilter !== false &&
-				!this.isCollectionEditorOpen &&
+				!(isRenderingDynamicCollection && this.isCollectionEditorOpen) &&
 				this.m_currentAppFilter &&
 				this.m_currentAppFilter !== nativeFilter
 			) {
@@ -885,6 +887,7 @@ function uninstallSidebarFilterSyncPatch(): void {
 	patchedUiStoreProto = null;
 	originalCollectionsAppFilterDesc = undefined;
 	isRenderingCollectionView = false;
+	isRenderingDynamicCollection = false;
 }
 
 /**
@@ -921,12 +924,18 @@ export function injectNativeSortingDropdown() {
 						if (!patchedUiStoreProto) {
 							installSidebarFilterSyncPatch();
 						}
+						const renderedColl =
+							instance?.props?.collectionId && typeof collectionStore !== 'undefined'
+								? collectionStore.GetCollection?.(instance.props.collectionId)
+								: null;
 						let vdom: any;
 						isRenderingCollectionView = true;
+						isRenderingDynamicCollection = Boolean(renderedColl?.bIsDynamic);
 						try {
 							vdom = callOriginal();
 						} finally {
 							isRenderingCollectionView = false;
+							isRenderingDynamicCollection = false;
 						}
 						return transformCollectionViewVdom(instance, vdom);
 					},
