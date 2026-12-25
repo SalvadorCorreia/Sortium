@@ -61,11 +61,11 @@ local function find_search_pair(paths)
 	return candidates[1]
 end
 
-local function fail_discovery(details, status, retry_after)
+local function fail_discovery(details, status, retry_after, non_network)
 	if status ~= 429 and status ~= 503 then
 		discovery_cooldown_until = os.time() + DISCOVERY_COOLDOWN_SECONDS
 	end
-	return nil, { status = status or 0, retry_after = retry_after, details = details }
+	return nil, { status = status or 0, retry_after = retry_after, non_network = non_network, details = details }
 end
 
 local function discover_search_url()
@@ -86,7 +86,7 @@ local function discover_search_url()
 	end
 
 	if home_res.body:find("<title>Client Challenge</title>", 1, true) or home_res.body:find("/_fs-ch-", 1, true) then
-		return fail_discovery("HLTB homepage returned bot challenge", 0)
+		return fail_discovery("HLTB homepage returned bot challenge", 0, nil, true)
 	end
 
 	local manifest_src = home_res.body:match('["\'](/_next/static/[^"\']+/_buildManifest%.js)["\']')
@@ -299,6 +299,7 @@ local function fail_result(err)
 		error = true,
 		status = err.status or 0,
 		retry_after = err.retry_after,
+		non_network = err.non_network,
 		details = err.details,
 	}
 end
@@ -358,12 +359,13 @@ function M.fetch_by_name(display_name)
 		}
 	end
 
-	-- Keep discovery/challenge cooldown isolated from HTTP 429 so Steam lookups via Augmented Steam stay healthy.
+	-- Keep discovery/challenge cooldown isolated from HTTP 429 and offline pauses so Steam lookups via Augmented Steam stay healthy.
 	if now < discovery_cooldown_until then
 		return {
 			data = nil,
 			error = true,
 			status = 0,
+			non_network = true,
 			details = "HLTB direct fallback unavailable (cooling down)",
 		}
 	end

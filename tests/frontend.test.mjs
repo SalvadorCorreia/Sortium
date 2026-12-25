@@ -883,6 +883,48 @@ describe('queue service', () => {
 		await new Promise((r) => setTimeout(r, 40));
 		assert.equal(queueMod.queueService.getCachedData('hltb', 960)?.story, 300);
 	});
+
+	test('pauses and retries on status 0 network outages without caching 24h errors, while honoring non_network failures', async () => {
+		let offlineAttempts = 0;
+		let nonNetworkAttempts = 0;
+		const appendsBefore = appendPayloads.length;
+
+		customFetchHandler = (payload) => {
+			if (payload.app_id === '961') {
+				offlineAttempts += 1;
+				if (offlineAttempts <= 3) {
+					return { success: true, result: { data: null, error: true, status: 0 } };
+				}
+				return { success: true, result: { data: { story: 420 }, error: false, status: 200 } };
+			}
+			if (payload.app_id === '962') {
+				nonNetworkAttempts += 1;
+				return { success: true, result: { data: null, error: true, status: 0, non_network: true } };
+			}
+			return { success: true, result: { data: { story: 300 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([961], 'hltb');
+			await new Promise((r) => setTimeout(r, 150));
+
+			assert.equal(offlineAttempts, 4, 'should retry through 3 offline responses and succeed on the 4th');
+			assert.equal(queueMod.queueService.getEntryState('hltb', 961), 'CACHED');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 961)?.story, 420);
+			assert.equal(
+				appendPayloads.slice(appendsBefore).some((p) => p.new_data?.['961']?.error === true),
+				false,
+				'status 0 offline failures must never persist ERROR_CACHE',
+			);
+
+			await queueMod.queueService.enqueue([962], 'hltb');
+			await new Promise((r) => setTimeout(r, 120));
+			assert.equal(nonNetworkAttempts, 3, 'non_network status 0 errors should use normal 3-strike handling');
+			assert.equal(queueMod.queueService.getEntryState('hltb', 962), 'ERROR_CACHE');
+		} finally {
+			customFetchHandler = null;
+		}
+	});
 });
 
 describe('native Steam injectors', () => {

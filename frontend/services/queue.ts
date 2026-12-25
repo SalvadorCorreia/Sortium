@@ -592,6 +592,8 @@ class QueueService {
 		if (!this.highPriority[streamId]) this.highPriority[streamId] = [];
 		if (!this.lowPriority[streamId]) this.lowPriority[streamId] = [];
 
+		let networkRetries = 0;
+
 		while ((this.highPriority[streamId]?.length || 0) > 0 || (this.lowPriority[streamId]?.length || 0) > 0) {
 			if (this.isDismounted) break;
 
@@ -641,11 +643,13 @@ class QueueService {
 				}
 
 				if (res.success && res.result && !res.result.error) {
+					networkRetries = 0;
 					this.recordFetchSuccess(streamId, appId, entry, res.result.data);
 				} else {
 					const status = Number(res?.result?.status) || 0;
 
 					if (status === 429 || status === 503) {
+						networkRetries = 0;
 						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						this.isRateLimited[streamId] = true;
 						this.isPaced[streamId] = false;
@@ -656,13 +660,29 @@ class QueueService {
 						this.notify();
 						this.startRecoveryLoop(streamId, retrySeconds);
 						break;
+					} else if (status === 0 && !res?.result?.non_network) {
+						// Do not poison 24h ERROR_CACHE during a local network outage; requeue and back off until connectivity returns.
+						networkRetries += 1;
+						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
+						this.notify();
+						const backoffMs = Math.min(delayMs * Math.pow(2, networkRetries), 300_000);
+						await this.sleepStream(streamId, backoffMs, false);
+						if (this.isDismounted || this.cacheGeneration !== generation) break;
+						continue;
 					} else {
+						networkRetries = 0;
 						this.recordFetchFailure(streamId, appId, entry);
 					}
 				}
 			} catch (error) {
 				if (this.isDismounted || this.cacheGeneration !== generation) break;
-				this.recordFetchFailure(streamId, appId, entry);
+				networkRetries += 1;
+				this.requeueFront(streamId, appId, entry, isBackground, isSoft);
+				this.notify();
+				const backoffMs = Math.min(delayMs * Math.pow(2, networkRetries), 300_000);
+				await this.sleepStream(streamId, backoffMs, false);
+				if (this.isDismounted || this.cacheGeneration !== generation) break;
+				continue;
 			}
 
 			this.notify();
@@ -756,12 +776,12 @@ class QueueService {
 					return;
 				} else {
 					const status = Number(res?.result?.status) || 0;
-					if (status === 429 || status === 503) {
+					if (status === 429 || status === 503 || (status === 0 && !res?.result?.non_network)) {
 						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						const serverRetry = Number(res?.result?.retry_after);
 						sleepTime = (serverRetry && serverRetry > 0) ? serverRetry : Math.min(sleepTime * 2, 1800);
 						this.rateLimitUntil[streamId] = Math.floor(Date.now() / 1000) + sleepTime;
-						logger.warn(`QueueService [${streamId}]: Still rate limited during recovery. Sleeping ${sleepTime}s.`);
+						logger.warn(`QueueService [${streamId}]: Still unavailable during recovery (status=${status}). Sleeping ${sleepTime}s.`);
 						this.notify();
 					} else {
 						this.recordFetchFailure(streamId, appId, entry);
