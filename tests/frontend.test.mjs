@@ -925,6 +925,43 @@ describe('queue service', () => {
 			customFetchHandler = null;
 		}
 	});
+
+	test('restarts worker when items are enqueued after clearMemoryCache() before an in-flight fetch returns', async () => {
+		let releaseFetch;
+		const fetchBlocked = new Promise((resolve) => {
+			releaseFetch = resolve;
+		});
+
+		customFetchHandler = async (payload) => {
+			if (payload.app_id === '970') {
+				await fetchBlocked;
+				return { success: true, result: { data: { story: 111 }, error: false, status: 200 } };
+			}
+			return { success: true, result: { data: { story: 777 }, error: false, status: 200 } };
+		};
+
+		try {
+			await queueMod.queueService.enqueue([970], 'hltb');
+			await new Promise((r) => setTimeout(r, 15));
+
+			// Clear cache while 970's worker is still blocked in FetchStreamData, then immediately enqueue 971.
+			queueMod.queueService.clearMemoryCache();
+			await queueMod.queueService.enqueue([971], 'hltb');
+			assert.equal(queueMod.queueService.getPendingCount('hltb'), 1);
+
+			releaseFetch();
+			await new Promise((r) => setTimeout(r, 60));
+
+			assert.equal(queueMod.queueService.getEntryState('hltb', 971), 'CACHED', '971 must not stall in QUEUED');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 971)?.story, 777);
+			assert.equal(queueMod.queueService.getPendingCount('hltb'), 0);
+
+			// Restore baseline cached entries (440, 620) for subsequent injector tests.
+			await queueMod.queueService.enqueue([440, 620], 'hltb');
+		} finally {
+			customFetchHandler = null;
+		}
+	});
 });
 
 describe('native Steam injectors', () => {

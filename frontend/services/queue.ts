@@ -695,6 +695,9 @@ class QueueService {
 		if (this.getPendingCount(streamId) === 0 && this.isPaced[streamId]) {
 			this.isPaced[streamId] = false;
 			this.notify();
+		} else if (!this.isDismounted && !this.isRateLimited[streamId] && this.getPendingCount(streamId) > 0) {
+			// Restart if new items were enqueued after clearMemoryCache() while an aborted fetch was still unwinding.
+			void this.startProcessing(streamId);
 		}
 	}
 
@@ -803,6 +806,9 @@ class QueueService {
 		}
 
 		this.recoveringStreams.delete(streamId);
+		if (!this.isDismounted && !this.isRateLimited[streamId] && this.getPendingCount(streamId) > 0) {
+			void this.startProcessing(streamId);
+		}
 	}
 
 	/**
