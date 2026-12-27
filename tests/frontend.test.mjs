@@ -962,6 +962,34 @@ describe('queue service', () => {
 			customFetchHandler = null;
 		}
 	});
+
+	test('syncLibrary skips tools and soundtracks while queuing playable games and shortcuts', async () => {
+		const origMap = global.appStore.m_mapApps;
+		const testMap = new Map([
+			[440, { appid: 440, display_name: 'Team Fortress 2', app_type: 1 }],
+			[9801, { appid: 9801, display_name: 'Steamworks SDK Tool', app_type: 4 }],
+			[9802, { appid: 9802, display_name: 'Portal 2 Soundtrack', app_type: 8192 }],
+			[3000000001, { appid: 3000000001, display_name: 'Alan Wake Remastered', app_type: 0x40000001 }],
+		]);
+		global.appStore.m_mapApps = testMap;
+		const origGet = global.appStore.GetAppOverviewByAppID;
+		global.appStore.GetAppOverviewByAppID = (id) => testMap.get(id) ?? null;
+
+		try {
+			assert.equal(queueMod.isPlayableGameApp(440), true);
+			assert.equal(queueMod.isPlayableGameApp(9801), false);
+			assert.equal(queueMod.isPlayableGameApp(9802), false);
+			assert.equal(queueMod.isPlayableGameApp(3000000001), true);
+
+			const report = await queueMod.queueService.syncLibrary(['hltb']);
+			assert.equal(report.totalGames, 2, 'only playable games and shortcuts should count in Force Sync');
+			assert.equal(queueMod.queueService.getEntryState('hltb', 9801), 'MISSING');
+			assert.equal(queueMod.queueService.getEntryState('hltb', 9802), 'MISSING');
+		} finally {
+			global.appStore.m_mapApps = origMap;
+			global.appStore.GetAppOverviewByAppID = origGet;
+		}
+	});
 });
 
 describe('native Steam injectors', () => {
@@ -1769,6 +1797,77 @@ describe('FilterEngine service', () => {
 			await settingsMod.saveSettings({
 				...settingsMod.getSettings(),
 				enableCollectionFiltering: true,
+				collectionFilterRules: {},
+			});
+			delete global.collectionStore;
+			delete global.uiStore;
+		}
+	});
+
+	test('scopes rule metric queuing to native filters, skips tools/soundtracks, and ignores disabled streams', async () => {
+		const env = createMockSteamStores();
+		const toolApp = { appid: 9901, display_name: 'Portal Dedicated Server', app_type: 4 };
+		const ostApp = { appid: 9902, display_name: 'Portal Soundtrack', app_type: 8192 };
+		const filteredColl = new env.MockCollection(
+			'uc-portal-only',
+			'Portal Filter',
+			[],
+			new env.MockAppFilter({ strSearchText: 'portal' }),
+		);
+		// Include non-game apps in allAppsCollection to mirror Steam's unfiltered allAppsCollection.
+		const origAllApps = env.collections.collGames.allApps;
+		Object.defineProperty(env.collections.collGames, 'allApps', {
+			get: () => [...origAllApps, toolApp, ostApp],
+			configurable: true,
+		});
+		env.collections.collGames.apps = new Set([440, 620, 730, 9901, 9902]);
+		env.collectionStore.SaveCollection(filteredColl);
+
+		global.collectionStore = env.collectionStore;
+		global.uiStore = env.uiStore;
+
+		const enqueueCalls = [];
+		const origEnqueue = queueMod.queueService.enqueue.bind(queueMod.queueService);
+		queueMod.queueService.enqueue = async (ids, streamId, opts) => {
+			enqueueCalls.push({ ids: [...ids], streamId, opts });
+			return { queued: 0, total: ids.length };
+		};
+
+		await settingsMod.saveSettings({
+			...settingsMod.getSettings(),
+			enableCollectionFiltering: true,
+			enabledStreams: { ...settingsMod.getSettings().enabledStreams, hltb: true, sh: false },
+			collectionFilterRules: {},
+		});
+
+		const engine = new filterEngineMod.FilterEngine();
+		try {
+			engine.start();
+			assert.equal(engine.isReady(), true);
+
+			await engine.setRule('uc-portal-only', {
+				include: [],
+				exclude: [],
+				metrics: [
+					{ metric: 'hltb_main', op: 'lt', value: 15 },
+					{ metric: 'sh_rating', op: 'gte', value: 80 },
+				],
+			});
+
+			assert.equal(enqueueCalls.length, 1, 'disabled sh stream must not be enqueued');
+			assert.equal(enqueueCalls[0].streamId, 'hltb');
+			assert.deepEqual(
+				enqueueCalls[0].ids,
+				[620],
+				'must only queue playable games matching the collection native filter (skipping 440, 730, tool 9901, soundtrack 9902)',
+			);
+		} finally {
+			queueMod.queueService.enqueue = origEnqueue;
+			engine.stop();
+			await settingsMod.saveSettings({
+				...settingsMod.getSettings(),
+				enableCollectionFiltering: true,
+				enabledStreams: { ...settingsMod.getSettings().enabledStreams, hltb: true, sh: true },
 				collectionFilterRules: {},
 			});
 			delete global.collectionStore;

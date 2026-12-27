@@ -6,12 +6,24 @@ const getCacheBatch = callable<[{ args_json: string }], string>('GetCacheBatch')
 const appendToCache = callable<[{ args_json: string }], string>('AppendToCache');
 const fetchStreamData = callable<[{ args_json: string }], string>('FetchStreamData');
 
+const GAME_APP_TYPE = 0x1; // Steam k_EAppType_Game
 const SHORTCUT_APP_TYPE = 0x40000000; // Steam k_EAppType_Shortcut (1073741824)
+const PLAYABLE_APP_TYPE_MASK = GAME_APP_TYPE | SHORTCUT_APP_TYPE;
 const SHORTCUT_APP_ID_MIN = 0x80000000; // Non-Steam shortcuts use crc32 | 0x80000000
 
 function getAppOverview(appId: number): any {
 	if (typeof appStore === 'undefined') return null;
 	return appStore.GetAppOverviewByAppID?.(appId) ?? appStore.m_mapApps?.get?.(appId) ?? null;
+}
+
+/**
+ * Returns whether an AppID represents a playable game or non-Steam shortcut, skipping tools, soundtracks, videos, and DLC.
+ */
+export function isPlayableGameApp(appId: number, overview?: any): boolean {
+	if (appId >= SHORTCUT_APP_ID_MIN) return true;
+	const ov = overview ?? getAppOverview(appId);
+	if (typeof ov?.app_type !== 'number') return true;
+	return (ov.app_type & PLAYABLE_APP_TYPE_MASK) !== 0;
 }
 
 function isNonSteamApp(appId: number): boolean {
@@ -901,7 +913,7 @@ class QueueService {
 
 		const allAppIds = Array.from(appStore.m_mapApps.keys())
 			.map(Number)
-			.filter((id) => !isNaN(id));
+			.filter((id) => !isNaN(id) && isPlayableGameApp(id));
 
 		const report: LibrarySyncReport = {
 			totalGames: allAppIds.length,

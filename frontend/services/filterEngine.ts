@@ -1,12 +1,13 @@
 import { afterPatch, beforePatch } from '@steambrew/client';
 import {
+	getAvailableStreams,
 	getSettings,
 	saveSettings,
 	subscribeSettings,
 	type CollectionFilterRule,
 	type MetricFilterRule,
 } from './settings';
-import { queueService } from './queue';
+import { isPlayableGameApp, queueService } from './queue';
 import { logger } from './logger';
 import { getMetricValue, resolveSourceStreamId } from '../utils/sorting';
 import {
@@ -141,6 +142,14 @@ function patchPrototypeMethod(
 function resolveMetricForApp(metricId: string, appId: number): number | null {
 	const streamId = resolveSourceStreamId(metricId);
 	return getMetricValue(metricId, queueService.getCachedData(streamId, appId), appId);
+}
+
+function isMetricStreamEnabled(metricId: string): boolean {
+	const settings = getSettings();
+	const ownerStream = getAvailableStreams().find((s) => s.metrics.some((m) => m.id === metricId));
+	if (!ownerStream || ownerStream.native) return false;
+	const isStreamEnabled = settings.enabledStreams[ownerStream.id] ?? ownerStream.defaultEnabled !== false;
+	return isStreamEnabled && settings.enabledMetrics[metricId] !== false;
 }
 
 /**
@@ -328,7 +337,10 @@ export class FilterEngine {
 			this.applyRuleToCollection(collectionId, nextMap[collectionId] || null);
 			this.refreshAffectedRules(nextMap, [collectionId], true);
 			this.syncPollerState(nextMap);
-			if (!isCollectionFilterRuleEmpty(normalized)) this.enqueueMetricsForRule(normalized);
+			if (!isCollectionFilterRuleEmpty(normalized)) {
+				const coll = typeof collectionStore !== 'undefined' ? collectionStore.GetCollection?.(collectionId) : null;
+				this.enqueueMetricsForRule(normalized, unwrapFilter(coll?.m_filter));
+			}
 		}
 
 		this.notifyListeners();
@@ -422,7 +434,7 @@ export class FilterEngine {
 				} else {
 					uiStore.m_currentAppFilter = wrapped;
 				}
-				this.enqueueMetricsForRule(this.pendingRule);
+				this.enqueueMetricsForRule(this.pendingRule, baseFilter);
 			} else if (!hasPending && uiStore.m_currentAppFilter?.[WRAPPED_FLAG]) {
 				const orig = unwrapFilter(uiStore.m_currentAppFilter);
 				uiStore.m_currentAppFilter = orig;
@@ -668,7 +680,10 @@ export class FilterEngine {
 			if (targetId === this.freezingCollectionId) continue;
 			const rule = rules[targetId] || null;
 			this.applyRuleToCollection(targetId, rule);
-			if (rule && rule.metrics.length > 0) this.enqueueMetricsForRule(rule);
+			if (rule && rule.metrics.length > 0) {
+				const coll = typeof collectionStore !== 'undefined' ? collectionStore.GetCollection?.(targetId) : null;
+				this.enqueueMetricsForRule(rule, unwrapFilter(coll?.m_filter));
+			}
 		}
 	}
 
@@ -871,9 +886,15 @@ export class FilterEngine {
 		return result;
 	}
 
-	private enqueueMetricsForRule(rule: CollectionFilterRule): void {
+	private enqueueMetricsForRule(rule: CollectionFilterRule, nativeFilter?: any): void {
 		if (rule.metrics.length === 0) return;
-		const streamIds = new Set(rule.metrics.map((m) => resolveSourceStreamId(m.metric)));
+		const streamIds = new Set<string>();
+		for (const m of rule.metrics) {
+			if (!isMetricStreamEnabled(m.metric)) continue;
+			streamIds.add(resolveSourceStreamId(m.metric));
+		}
+		if (streamIds.size === 0) return;
+
 		const { includeIds, excludeIds } = this.resolveRuleMembershipSets(rule);
 		let pool: number[] = [];
 		if (rule.include.length > 0) {
@@ -881,7 +902,24 @@ export class FilterEngine {
 		} else if (typeof collectionStore !== 'undefined') {
 			pool = getCollectionAppIds(collectionStore.allAppsCollection);
 		}
-		const candidateIds = excludeIds.size > 0 ? pool.filter((id) => !excludeIds.has(id)) : pool;
+
+		const hasNativeFilter = Boolean(nativeFilter && !nativeFilter.bIsEmpty && typeof nativeFilter.Matches === 'function');
+		const allAppsById = new Map<number, any>();
+		if (typeof collectionStore !== 'undefined' && Array.isArray(collectionStore.allAppsCollection?.allApps)) {
+			for (const app of collectionStore.allAppsCollection.allApps) {
+				if (typeof app?.appid === 'number') allAppsById.set(app.appid, app);
+			}
+		}
+
+		const candidateIds = pool.filter((id) => {
+			if (excludeIds.has(id)) return false;
+			const overview =
+				allAppsById.get(id) ??
+				(typeof appStore !== 'undefined' ? appStore.GetAppOverviewByAppID?.(id) ?? appStore.m_mapApps?.get?.(id) : null);
+			if (!isPlayableGameApp(id, overview)) return false;
+			if (hasNativeFilter && (!overview || !nativeFilter.Matches(overview))) return false;
+			return true;
+		});
 		if (candidateIds.length === 0) return;
 		for (const streamId of streamIds) void queueService.enqueue(candidateIds, streamId, { background: true });
 	}
