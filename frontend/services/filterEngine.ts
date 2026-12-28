@@ -144,6 +144,11 @@ function resolveMetricForApp(metricId: string, appId: number): number | null {
 	return getMetricValue(metricId, queueService.getCachedData(streamId, appId), appId);
 }
 
+function isMetricResolvedForApp(metricId: string, appId: number): boolean {
+	const streamId = resolveSourceStreamId(metricId);
+	return queueService.hasCacheEntry(streamId, appId);
+}
+
 function isMetricStreamEnabled(metricId: string): boolean {
 	const settings = getSettings();
 	const ownerStream = getAvailableStreams().find((s) => s.metrics.some((m) => m.id === metricId));
@@ -451,7 +456,14 @@ export class FilterEngine {
 	public matchesPendingRule(appId: number): boolean {
 		if (!this.isEnabled() || isCollectionFilterRuleEmpty(this.pendingRule)) return true;
 		const { includeIds, excludeIds } = this.resolveRuleMembershipSets(this.pendingRule);
-		return evaluateCollectionFilterMatch(appId, this.pendingRule, includeIds, excludeIds, resolveMetricForApp);
+		return evaluateCollectionFilterMatch(
+			appId,
+			this.pendingRule,
+			includeIds,
+			excludeIds,
+			resolveMetricForApp,
+			isMetricResolvedForApp,
+		);
 	}
 
 	private tryInitialize(): void {
@@ -768,7 +780,14 @@ export class FilterEngine {
 			const appId = typeof app === 'number' ? app : app?.appid;
 			if (typeof appId !== 'number') return false;
 			const { includeIds, excludeIds } = this.resolveRuleMembershipSets(rule);
-			return evaluateCollectionFilterMatch(appId, rule, includeIds, excludeIds, resolveMetricForApp);
+			return evaluateCollectionFilterMatch(
+				appId,
+				rule,
+				includeIds,
+				excludeIds,
+				resolveMetricForApp,
+				isMetricResolvedForApp,
+			);
 		};
 
 		// Define via defineProperties because Steam's AppFilter.prototype defines Matches/MatchesScored/ToStorageFormat as getter-only @bind accessors.

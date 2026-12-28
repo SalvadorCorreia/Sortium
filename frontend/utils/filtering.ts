@@ -222,10 +222,11 @@ export function evaluateMetricFilterRule(
 	rule: MetricFilterRule,
 	rawValue: number | null | undefined,
 	metricType?: Metric['type'],
+	isResolved = true,
 ): boolean {
 	const hasValue = typeof rawValue === 'number' && Number.isFinite(rawValue);
 	if (rule.op === 'has_data') return hasValue;
-	if (rule.op === 'no_data') return !hasValue;
+	if (rule.op === 'no_data') return isResolved && !hasValue;
 	if (!hasValue || typeof rule.value !== 'number' || !Number.isFinite(rule.value)) return false;
 
 	const spec = METRIC_UNIT_SPECS[metricType ?? getMetricType(rule.metric)] ?? METRIC_UNIT_SPECS.time!;
@@ -254,10 +255,18 @@ export function evaluateCollectionFilterMatch(
 	includeAppIds: ReadonlySet<number>,
 	excludeAppIds: ReadonlySet<number>,
 	resolveMetric: (metricId: string, appId: number) => number | null,
+	isMetricResolved?: (metricId: string, appId: number) => boolean,
 ): boolean {
 	if (rule.include.length > 0 && !includeAppIds.has(appId)) return false;
 	if (rule.exclude.length > 0 && excludeAppIds.has(appId)) return false;
-	return rule.metrics.every((m) => evaluateMetricFilterRule(m, resolveMetric(m.metric, appId)));
+	return rule.metrics.every((m) =>
+		evaluateMetricFilterRule(
+			m,
+			resolveMetric(m.metric, appId),
+			undefined,
+			isMetricResolved ? isMetricResolved(m.metric, appId) : true,
+		),
+	);
 }
 
 /**

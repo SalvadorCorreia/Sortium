@@ -1446,6 +1446,21 @@ describe('filtering utilities', () => {
 			true,
 		);
 		assert.equal(
+			filteringMod.evaluateMetricFilterRule({ metric: 'hltb_main', op: 'no_data' }, null, 'time', false),
+			false,
+		);
+		assert.equal(
+			filteringMod.evaluateCollectionFilterMatch(
+				730,
+				{ include: [], exclude: [], metrics: [{ metric: 'hltb_main', op: 'no_data' }] },
+				new Set(),
+				new Set(),
+				resolveMetric,
+				() => false,
+			),
+			false,
+		);
+		assert.equal(
 			filteringMod.evaluateMetricFilterRule({ metric: 'hltb_main', op: 'has_data' }, 600, 'time'),
 			true,
 		);
@@ -1861,6 +1876,21 @@ describe('FilterEngine service', () => {
 				[620],
 				'must only queue playable games matching the collection native filter (skipping 440, 730, tool 9901, soundtrack 9902)',
 			);
+
+			// Verify "No data" matches only resolved entries, never unfetched/queued apps.
+			queueMod.queueService.clearMemoryCache();
+			// Restore origEnqueue so 440 (has story=120) and 620 (has story=600) load from disk while 730 stays unfetched.
+			queueMod.queueService.enqueue = origEnqueue;
+			await queueMod.queueService.enqueue([440, 620], 'hltb');
+			// Give 620 a resolved CACHED entry with story=600 and no completionist value; 730 remains MISSING (unresolved).
+			assert.equal(queueMod.queueService.hasCacheEntry('hltb', 620), true);
+			assert.equal(queueMod.queueService.hasCacheEntry('hltb', 730), false);
+
+			const noDataFilter = new env.MockAppFilter();
+			engine.addMetricPredicate(null, { metric: 'hltb_complete', op: 'no_data' }, noDataFilter);
+			assert.equal(engine.matchesPendingRule(620), true, 'resolved entry missing hltb_complete matches no_data');
+			assert.equal(engine.matchesPendingRule(730), false, 'unfetched entry must not match no_data');
+			env.uiStore.ResetSearch();
 		} finally {
 			queueMod.queueService.enqueue = origEnqueue;
 			engine.stop();
