@@ -53,6 +53,8 @@ export default function SettingsMenu() {
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [syncFeedback, setSyncFeedback] = useState<{ text: string; color: string } | null>(null);
 	const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
+	const [softDraft, setSoftDraft] = useState('');
+	const [hardDraft, setHardDraft] = useState('');
 	const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
@@ -116,6 +118,12 @@ export default function SettingsMenu() {
 		};
 	}, [enabledFetchableKey, streams]);
 
+	useEffect(() => {
+		if (!settings) return;
+		setSoftDraft(String(settings.softCacheDays));
+		setHardDraft(String(settings.hardCacheDays));
+	}, [settings?.softCacheDays, settings?.hardCacheDays]);
+
 	if (!settings) {
 		return <Field label="Loading Sortium Configuration..." />;
 	}
@@ -126,10 +134,30 @@ export default function SettingsMenu() {
 		await saveSettings(nextSettings);
 	};
 
-	const updateCacheDays = (field: 'softCacheDays' | 'hardCacheDays') => async (e: React.ChangeEvent<HTMLInputElement>) => {
-		const val = parseInt(e.target.value, 10);
-		if (!isNaN(val) && val > 0) {
-			await patchSettings({ [field]: val });
+	const commitCacheDays = (field: 'softCacheDays' | 'hardCacheDays') => {
+		const raw = field === 'softCacheDays' ? softDraft : hardDraft;
+		const parsed = parseInt(raw.trim(), 10);
+		const current = getSettings();
+		if (!Number.isFinite(parsed) || parsed < 1) {
+			setSoftDraft(String(current.softCacheDays));
+			setHardDraft(String(current.hardCacheDays));
+			return;
+		}
+
+		// Keep softCacheDays <= hardCacheDays so background refresh thresholds never invert.
+		const nextSoft = field === 'softCacheDays' ? parsed : Math.min(current.softCacheDays, parsed);
+		const nextHard = field === 'hardCacheDays' ? parsed : Math.max(current.hardCacheDays, parsed);
+		setSoftDraft(String(nextSoft));
+		setHardDraft(String(nextHard));
+
+		if (nextSoft !== current.softCacheDays || nextHard !== current.hardCacheDays) {
+			void patchSettings({ softCacheDays: nextSoft, hardCacheDays: nextHard });
+		}
+	};
+
+	const handleCacheKeyDown = (field: 'softCacheDays' | 'hardCacheDays') => (e: React.KeyboardEvent<HTMLInputElement>) => {
+		if (e.key === 'Enter') {
+			commitCacheDays(field);
 		}
 	};
 
@@ -314,8 +342,10 @@ export default function SettingsMenu() {
 					<TextField
 						mustBeNumeric
 						rangeMin={1}
-						value={String(settings.softCacheDays)}
-						onChange={updateCacheDays('softCacheDays')}
+						value={softDraft}
+						onChange={(e) => setSoftDraft(e.target.value)}
+						onBlur={() => commitCacheDays('softCacheDays')}
+						onKeyDown={handleCacheKeyDown('softCacheDays')}
 					/>
 				</Field>
 				<Field
@@ -328,11 +358,17 @@ export default function SettingsMenu() {
 					<TextField
 						mustBeNumeric
 						rangeMin={1}
-						value={String(settings.hardCacheDays)}
-						onChange={updateCacheDays('hardCacheDays')}
+						value={hardDraft}
+						onChange={(e) => setHardDraft(e.target.value)}
+						onBlur={() => commitCacheDays('hardCacheDays')}
+						onKeyDown={handleCacheKeyDown('hardCacheDays')}
 					/>
 				</Field>
-				<Field label="Force Sync Library" description="Pushes all cached games into the background fetch queue immediately." bottomSeparator="standard">
+				<Field
+					label="Force Sync Library"
+					description="Scans your entire game library across all enabled streams in the background."
+					bottomSeparator="standard"
+				>
 					<div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
 						<DialogButton onClick={executeForceSync} disabled={isSyncing} style={{ paddingInline: '10px' }}>
 							{isSyncing ? 'Evaluating...' : 'Force Sync'}
