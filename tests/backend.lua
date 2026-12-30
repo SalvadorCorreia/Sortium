@@ -350,7 +350,7 @@ local ok, err = pcall(function()
 					status = 200,
 					body = json.encode({
 						data = {
-							{ game_id = 67987, game_name = "Tom Clancy's Ghost Recon Breakpoint", comp_main = 84600, comp_plus = 199080, comp_100 = 356760, comp_all_count = 356 },
+							{ game_id = 67987, game_name = "Tom Clancy's Ghost Recon Breakpoint", comp_main = 84600, comp_plus = 199080, comp_100 = 356760, comp_all = 99999, comp_all_count = 356 },
 						},
 					}),
 					headers = {},
@@ -368,6 +368,7 @@ local ok, err = pcall(function()
 		})))
 		assert(non_steam.success and not non_steam.result.error)
 		assert(non_steam.result.data.story == 1410 and non_steam.result.data.extras == 3318)
+		assert(non_steam.result.data.all_styles == 3558, "direct HLTB all_styles must match Augmented Steam's plain average")
 		for _, u in ipairs(calls) do
 			assert(not u:find("augmentedsteam"), "non-Steam shortcut must never hit Augmented Steam")
 		end

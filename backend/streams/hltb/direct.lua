@@ -315,18 +315,16 @@ local function normalize_item(item)
 	local story = seconds_to_minutes(item.comp_main)
 	local extras = seconds_to_minutes(item.comp_plus)
 	local complete = seconds_to_minutes(item.comp_100)
-	local all_styles = seconds_to_minutes(item.comp_all)
 
-	if not all_styles then
-		local total, count = 0, 0
-		for _, val in ipairs({ story, extras, complete }) do
-			if val and val > 0 then
-				total = total + val
-				count = count + 1
-			end
+	local total, count = 0, 0
+	for _, val in ipairs({ story, extras, complete }) do
+		if val and val > 0 then
+			total = total + val
+			count = count + 1
 		end
-		all_styles = count > 0 and math.floor(total / count) or nil
 	end
+	-- Compute the plain average across styles so direct HLTB matches Augmented Steam's all_styles metric.
+	local all_styles = count > 0 and math.floor(total / count) or seconds_to_minutes(item.comp_all)
 
 	if not story and not extras and not complete and not all_styles then
 		return nil
