@@ -43,6 +43,9 @@ sequenceDiagram
         else 429 or 503 Rate Limited
             LFetch-->>Q: Rate limit status and optional Retry-After
             Q->>Q: Push ID back to queue and run Recovery Loop
+        else Status 0 Network Outage
+            LFetch-->>Q: Offline/transport failure (non_network unset)
+            Q->>Q: Re-queue at front and sleep with exponential backoff
         else 404 or 500 (Fail Count >= 3)
             LFetch-->>Q: Error status and next pacing interval
             Q->>Q: Update MemCache (State - ERROR_CACHE)
@@ -66,14 +69,14 @@ Sortium uses a split caching model to ensure instant UI rendering while protecti
 A hashed, chunked JSON storage system that acts as the persistent source of truth.
 * **Chunk Hashing:** Instead of rewriting one massive 10 MB JSON file on every update, AppIDs are hashed (`AppID % 100`). Data is split across `chunk_00.json` to `chunk_99.json`, mirrored in Lua memory.
 * **Non-Destructive Merging:** `cache.merge_entry` merges partial refreshes and error markers without overwriting valid metrics already cached by prior successful fetches.
-* **Atomic Writes:** Lua writes to `chunk_XX.json.tmp` and attempts an atomic POSIX `os.rename` (falling back to remove + rename on Windows). This prevents corrupted JSON if Steam closes mid-write.
+* **Atomic Writes:** Lua writes to `chunk_XX.json.tmp` and renames via Millennium's `fs.rename` (falling back to `fs.remove` + `fs.rename` on Windows). This prevents corrupted JSON if Steam closes mid-write.
 * **Paginated IPC:** The frontend never asks Lua to save or load more than 100 games at a time, keeping the IPC bridge responsive.
 
 ### Tier 2: Frontend Memory Cache (`frontend/services/queue.ts`)
 A strict state machine (`MISSING`, `BATCHING`, `QUEUED`, `FETCHING`, `CACHED`, `ERROR_CACHE`).
 * **Instant Resolution:** UI components read synchronously from this in-memory dictionary during Steam's render pass.
-* **Soft vs. Hard Expiration & Negative Caching:** Successful entries (`CACHED`) refresh silently in the background after `softCacheDays` and expire after `hardCacheDays`. Persistent failures are stored as `ERROR_CACHE` for 24 hours so the worker does not hammer broken or unmapped IDs.
-* **State Locks:** Prevents "React Spam." If a user rapidly scrolls or toggles filters, items already in `QUEUED`, `BATCHING`, or `FETCHING` drop duplicate requests immediately.
+* **Soft vs. Hard Expiration, Offline Backoff & Negative Caching:** Successful entries (`CACHED`) refresh silently in the background after `softCacheDays` and expire after `hardCacheDays`. Persistent HTTP errors (`404`/`500`) and `non_network` failures are stored as `ERROR_CACHE` for 24 hours after 3 attempts, while `status: 0` network/transport outages requeue at the front with exponential backoff so transient disconnects never poison the cache.
+* **State Locks & Safe Restarts:** Prevents "React Spam." If a user rapidly scrolls or toggles filters, items already in `QUEUED`, `BATCHING`, or `FETCHING` drop duplicate requests immediately. When a worker or recovery loop unwinds after `clearMemoryCache()`, it automatically restarts if fresh items were enqueued before the aborted fetch returned.
 
 ## 2. The Rate-Limit Paradox & Token-Bucket Pacing
 
@@ -106,7 +109,7 @@ For example, even if a background sync runs steadily for half an hour, you sudde
 * **High Priority (`highPriority`, LIFO, `background = false`):** Used **only** when you actively view a collection or Library Home shelf and a game has no usable cached value (first install, after Clear Cache, past `hardCacheDays`, or past 24h `ERROR_CACHE`). Opening a view also promotes any matching games that met those same conditions when queued by a background **Force Sync** — soft-expired refreshes and transient retries stay in `lowPriority` so they never burn burst tokens.
   * While tokens remain in the bucket (`tokens >= 1`), active views scoop rapidly at `M.delay`, draining the bucket down toward `0` for immediate visual feedback (even on a large collection, the first $B$ games load quickly).
   * Once the bucket hits `0`, the worker cannot scoop faster than the tap drips, so it smoothly settles into `steadyInterval` — continuous progress with zero 50-minute freezes. Idle time quietly refills the bucket back up to $B$.
-* **Low Priority (`lowPriority`, FIFO, `background = true`):** Used for **Force Sync** in Settings, **Dynamic Collection metric filters** (`FilterEngine`), **soft-expired refreshes** (games between `softCacheDays` and `hardCacheDays` where valid data is already displayed), and automatic retries after transient errors.
+* **Low Priority (`lowPriority`, FIFO, `background = true`):** Used for **Force Sync** in Settings, **Dynamic Collection metric filters** (`FilterEngine`), **soft-expired refreshes** (games between `softCacheDays` and `hardCacheDays` where valid data is already displayed), and automatic retries after transient errors. Both Force Sync and dynamic rule queuing skip non-game entries (tools, soundtracks, videos, DLC) via `isPlayableGameApp`, and dynamic rules further scope queuing to enabled streams and the collection's native `AppFilter`.
   * Each background request scoops **1 token** and immediately sleeps for one full `steadyInterval` — matching the tap's drip speed so **+1 token drips right back in** before the next background request.
   * Because background work matches the drip rate instead of outrunning it, it fetches steadily in the background while keeping the **$B$-token bucket full**. The moment you open a collection that needs missing data, `QueueService` promotes those games into `highPriority`, interrupts the background sleep immediately, and spends the full burst reserve at `M.delay` before resuming background sync.
 
@@ -172,7 +175,7 @@ Sortium keeps its caching, queuing, and UI completely **stream-agnostic**. All p
   * **Shared plumbing:** `registry.lua`, `http.lua`, `quota.lua`.
   * **Simple streams:** One entry file `backend/streams/<id>.lua` (e.g., `steam.lua`, `sh.lua`, `calc.lua`).
   * **Complex streams:** One entry file `backend/streams/<id>.lua` plus private helpers under `backend/streams/<id>/` (e.g., `hltb.lua` with `hltb/direct.lua` and `hltb/match.lua`). The frontend only ever sees the single entry registered in `registry.lua`.
-* **Hybrid HLTB Fallback (`hltb.lua`, `hltb/direct.lua`, `hltb/match.lua`):** Steam AppIDs query Augmented Steam first. Non-Steam shortcuts (`supportsNonSteam = true`) skip Augmented Steam entirely, while Steam titles returning `404` or empty `hltb` data fall back to direct HowLongToBeat search using an honest `Sortium-Plugin` `User-Agent`, title sanitization, and fuzzy match validation. `429`/`503` responses never spill onto HLTB search, and bot-challenge or discovery failures trip an isolated 30-minute discovery cooldown without interrupting Augmented Steam lookups.
+* **Hybrid HLTB Fallback (`hltb.lua`, `hltb/direct.lua`, `hltb/match.lua`):** Steam AppIDs query Augmented Steam first. Non-Steam shortcuts (`supportsNonSteam = true`) skip Augmented Steam entirely, while Steam titles returning `404` or empty `hltb` data fall back to direct HowLongToBeat search using an honest `Sortium-Plugin` `User-Agent`, title sanitization, and fuzzy match validation. Both sources compute `all_styles` as the plain average of `{ story, extras, complete }` (falling back to HLTB's `comp_all` only if all three are missing) so metrics sort on the same scale. `429`/`503` responses never spill onto HLTB search, and bot-challenge or discovery failures return `non_network = true` and trip an isolated 30-minute discovery cooldown without interrupting Augmented Steam lookups or triggering offline backoff.
 * **Non-Steam Shortcut Filtering:** Streams without `supportsNonSteam` (like `sh.lua`) mark non-Steam shortcuts (`appId >= 2^31`) as in-memory `ERROR_CACHE` without disk writes or network calls.
 * **Derived Streams (`calc.lua`):** Streams marked `derived = true` perform no network requests or cache writes. Each metric declares a `sourceStream` (e.g., `hltb` or `sh`) so the frontend automatically loads the backing stream and computes values locally from Steam playtime, `window.appAchievementProgressCache`, and cached source data.
 
