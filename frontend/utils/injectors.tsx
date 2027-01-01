@@ -39,6 +39,15 @@ let unsubscribeNativeDropdownSettings: (() => void) | null = null;
 let unsubscribeNativeQueueUpdates: (() => void) | null = null;
 let unsubscribeFilterEngineUpdates: (() => void) | null = null;
 let nativeQueueThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingDeferredTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function scheduleDeferred(fn: () => void): void {
+	const timer = setTimeout(() => {
+		pendingDeferredTimers.delete(timer);
+		fn();
+	}, 0);
+	pendingDeferredTimers.add(timer);
+}
 
 let isRenderingCollectionView = false;
 let isRenderingDynamicCollection = false;
@@ -83,7 +92,10 @@ function resolveSteamModules(): void {
 		cachedSubscriptClass = findModule((m) => m.LibraryItemBoxSubscript && m.LibraryItemBox)?.LibraryItemBoxSubscript;
 	}
 	if (!cachedIconButtonClass) {
-		cachedIconButtonClass = findModule((m) => m.IconButton)?.IconButton;
+		const btnMod =
+			findModule((m) => m.IconButton && (m.Button || m.DialogButton || m.TextButton || m.ActionButton)) ||
+			findModule((m) => m.IconButton);
+		cachedIconButtonClass = btnMod?.IconButton;
 	}
 	if (!cachedFilterEditorClasses.filters) {
 		const filterMod = findModule((m) => m.FilterBucket && m.FilterArea && m.DropDownContainer);
@@ -117,21 +129,25 @@ function patchObserverRender(
 		trackedInstances.add(this);
 		if (!this._sortiumMobxRender) {
 			const self = this;
-			const origDefineProperty = Object.defineProperty;
-			// MobX @observer lazily defines instance.render as non-configurable on first render; store it on _sortiumMobxRender so prototype patch stays active.
-			Object.defineProperty = function (target: any, prop: PropertyKey, attributes: PropertyDescriptor) {
-				if (target === self && prop === 'render' && typeof attributes.value === 'function') {
-					self._sortiumMobxRender = attributes.value;
-					return target;
-				}
-				return origDefineProperty.call(Object, target, prop, attributes);
-			} as typeof Object.defineProperty;
+			const callInitialRender = () => {
+				const origDefineProperty = Object.defineProperty;
+				// MobX @observer lazily defines instance.render as non-configurable on first render; store it on _sortiumMobxRender so prototype patch stays active.
+				Object.defineProperty = function (target: any, prop: PropertyKey, attributes: PropertyDescriptor) {
+					if (target === self && prop === 'render' && typeof attributes.value === 'function') {
+						self._sortiumMobxRender = attributes.value;
+						return target;
+					}
+					return origDefineProperty.call(Object, target, prop, attributes);
+				} as typeof Object.defineProperty;
 
-			try {
-				return renderPatch.original.apply(this, args);
-			} finally {
-				Object.defineProperty = origDefineProperty;
-			}
+				try {
+					return renderPatch.original.apply(self, args);
+				} finally {
+					Object.defineProperty = origDefineProperty;
+				}
+			};
+
+			return onRender(this, callInitialRender);
 		}
 
 		return onRender(this, () => this._sortiumMobxRender.apply(this, args));
@@ -370,7 +386,7 @@ function syncShowcaseGridElements(
 	let didReorder = false;
 	if (activeMetric) {
 		const streamId = resolveSourceStreamId(activeMetric);
-		setTimeout(() => queueService.enqueue(appIds, streamId), 0);
+		scheduleDeferred(() => queueService.enqueue(appIds, streamId));
 
 		orderedWrappers = sortApps(
 			appWrappers,
@@ -433,7 +449,7 @@ function syncCollectionGridSections(
 		const streamId = resolveSourceStreamId(activeMetric);
 		if (appIds.length > 0) {
 			// Defer queue enqueue out of React's render phase to prevent synchronous listener re-entrancy.
-			setTimeout(() => queueService.enqueue(appIds, streamId), 0);
+			scheduleDeferred(() => queueService.enqueue(appIds, streamId));
 		}
 
 		const allItems = sections.flatMap((sec: any) => sec?.children || []);
@@ -612,13 +628,13 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		// Attempt disk persistence once per stale metric; release guard on success so future disables still persist.
 		if (!autoClearedMetrics.has(staleKey)) {
 			autoClearedMetrics.add(staleKey);
-			setTimeout(() => {
+			scheduleDeferred(() => {
 				void persistSortState(target, '', '').then((saved) => {
 					if (saved) {
 						autoClearedMetrics.delete(staleKey);
 					}
 				});
-			}, 0);
+			});
 		}
 	}
 
@@ -650,10 +666,20 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 		typeof origOnChange === 'function';
 
 	if (activeMetric && dropdownEl.props.selectedOption !== 1 && typeof origOnChange === 'function') {
-		setTimeout(() => origOnChange({ data: 1 }), 0);
+		scheduleDeferred(() => {
+			const liveTarget = findSortingTarget(instance);
+			if (!liveTarget || resolveTargetState(liveTarget).targetKey === targetKey) {
+				origOnChange({ data: 1 });
+			}
+		});
 	} else if (needsNativeRestore) {
 		// Restore this collection's native Steam eSortBy when navigating back from a custom-sorted collection.
-		setTimeout(() => origOnChange({ data: restoredNativeSortBy }), 0);
+		scheduleDeferred(() => {
+			const liveTarget = findSortingTarget(instance);
+			if (!liveTarget || resolveTargetState(liveTarget).targetKey === targetKey) {
+				origOnChange({ data: restoredNativeSortBy });
+			}
+		});
 	}
 
 	let collectionAppIds: number[] = [];
@@ -694,9 +720,20 @@ function transformSortingDropdownVdom(instance: any, vdom: any): any {
 			onToggle={() => {
 				const liveTarget = findSortingTarget(instance) || target;
 				const liveState = resolveTargetState(liveTarget);
-				const nextDirection = activeSortDirection === 'asc' ? 'desc' : 'asc';
-				const keepMetric = liveTarget.type === 'showcase' || liveState.usePerCollection ? activeMetric : undefined;
-				const keepNative = liveState.usePerCollection && !activeMetric ? nativeSortBy : undefined;
+				const liveIsSameTarget = liveState.targetKey === targetKey;
+				const liveMetric = liveIsSameTarget ? activeMetric : liveState.activeMetric;
+				const liveNative = liveIsSameTarget
+					? nativeSortBy
+					: (liveState.savedNativeSortBy ?? nativeSortBy);
+				const liveDefaultDir: 'asc' | 'desc' = liveMetric
+					? (filteredOptions.find((opt) => opt.data === liveMetric)?.defaultDir || 'desc')
+					: (liveNative === 1 ? 'asc' : 'desc');
+				const currentDirection: 'asc' | 'desc' = liveIsSameTarget
+					? activeSortDirection
+					: (liveState.persistedDirection || liveDefaultDir);
+				const nextDirection = currentDirection === 'asc' ? 'desc' : 'asc';
+				const keepMetric = liveTarget.type === 'showcase' || liveState.usePerCollection ? liveMetric : undefined;
+				const keepNative = liveState.usePerCollection && !liveMetric ? liveNative : undefined;
 				persistSortState(liveTarget, keepMetric, nextDirection, keepNative);
 			}}
 		/>,
@@ -1015,7 +1052,14 @@ export function injectNativeSortingDropdown() {
 function cleanupObserverInstances(instances: Set<any>): void {
 	for (const inst of instances) {
 		try {
-			delete inst.render;
+			// Restore the captured reactive render onto mounted instances so MobX keeps its single Reaction instead of re-initializing.
+			if (typeof inst._sortiumMobxRender === 'function' && !Object.prototype.hasOwnProperty.call(inst, 'render')) {
+				Object.defineProperty(inst, 'render', {
+					value: inst._sortiumMobxRender,
+					configurable: true,
+					writable: true,
+				});
+			}
 			delete inst._sortiumMobxRender;
 		} catch {}
 	}
@@ -1029,6 +1073,10 @@ function cleanupObserverInstances(instances: Set<any>): void {
  */
 export function cleanupInjectors() {
 	try {
+		for (const timer of pendingDeferredTimers) {
+			clearTimeout(timer);
+		}
+		pendingDeferredTimers.clear();
 		if (nativeQueueThrottleTimer) {
 			clearTimeout(nativeQueueThrottleTimer);
 			nativeQueueThrottleTimer = null;

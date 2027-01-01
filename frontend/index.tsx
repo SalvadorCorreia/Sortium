@@ -6,7 +6,11 @@ import { injectNativeSortingDropdown, cleanupInjectors } from './utils/injectors
 import { filterEngine } from './services/filterEngine';
 import { queueService } from './services/queue';
 
+const STARTUP_POLL_INTERVAL_MS = 100;
+const STARTUP_POLL_MAX_ATTEMPTS = 600;
+
 let isDismounted = false;
+let windowHookRegistered = false;
 
 function startSubsystemsSafely(): void {
 	try {
@@ -29,7 +33,7 @@ async function OnPopupCreation(popup: any) {
 			await initSettings();
 		}
 
-		while (true) {
+		for (let attempt = 0; attempt < STARTUP_POLL_MAX_ATTEMPTS; attempt += 1) {
 			if (isDismounted) break;
 			try {
 				const path = MainWindowBrowserManager?.m_lastLocation?.pathname;
@@ -37,7 +41,7 @@ async function OnPopupCreation(popup: any) {
 					break;
 				}
 			} catch {}
-			await sleep(100);
+			await sleep(STARTUP_POLL_INTERVAL_MS);
 		}
 
 		if (isDismounted) return;
@@ -60,7 +64,10 @@ export default definePlugin(() => {
 	startSubsystemsSafely();
 	void initSettings();
 
-	Millennium.AddWindowCreateHook!(OnPopupCreation);
+	if (!windowHookRegistered) {
+		windowHookRegistered = true;
+		Millennium.AddWindowCreateHook!(OnPopupCreation);
+	}
 
 	return {
 		title: 'Sortium',

@@ -1001,7 +1001,6 @@ describe('native Steam injectors', () => {
 		const els = makeShowcaseElements();
 		dd._reactInternals = { return: makeShowcaseFiber(9, 5, els) };
 
-		dd.render();
 		const vdom1 = dd.render();
 		assert.equal(getShowcaseAppId(els[0]), 440);
 
@@ -1026,7 +1025,6 @@ describe('native Steam injectors', () => {
 		const els1 = makeShowcaseElements();
 		const w0Current = makeShowcaseFiber(1, 1, els1);
 		dd._reactInternals = { return: w0Current };
-		dd.render();
 		const vdom1 = dd.render();
 		assert.equal(getShowcaseAppId(els1[0]), 620);
 		assert.equal(els1[0].props.children.props.children.props.sortByType, 'hltb_main');
@@ -1080,7 +1078,6 @@ describe('native Steam injectors', () => {
 				alternate: null,
 			},
 		};
-		ddCol.render();
 		const colVdom = ddCol.render();
 		assert.equal(sections[0].subSectionName, 'Over 10 Hours');
 		assert.equal(sections[1].subSectionName, 'Over 1 Hour');
@@ -1127,7 +1124,6 @@ describe('native Steam injectors', () => {
 		const ddStorage = new MockSortingDropDown();
 		ddStorage.props = { initialValue: 1, onSortChangeCallback: () => {} };
 		ddStorage._reactInternals = { return: { sibling: null, alternate: null } };
-		ddStorage.render();
 		assert.equal(ddStorage.render().props.children.length, 2);
 	});
 
@@ -1161,7 +1157,6 @@ describe('native Steam injectors', () => {
 		const callsBefore = saveCalls;
 		failAllSaves = true;
 		try {
-			dd.render();
 			dd.render();
 			await new Promise((r) => setTimeout(r, 30));
 			assert.equal(saveCalls - callsBefore, 1);
@@ -1201,7 +1196,6 @@ describe('native Steam injectors', () => {
 					sortDirection: 'desc',
 					enabledMetrics: { ...settingsMod.getSettings().enabledMetrics, sh_median: false },
 				});
-				dd.render();
 				dd.render();
 				await new Promise((r) => setTimeout(r, 30));
 				assert.equal(settingsMod.getSettings().lastUsedMetric, '', `auto-clear must persist on round ${round + 1}`);
@@ -1256,7 +1250,6 @@ describe('native Steam injectors', () => {
 		try {
 			// Collection A selects HLTB Main Story; Collection B selects native Last Played (5).
 			const colA = makeCollectionDropdown('uc-backlog', 1);
-			colA.dd.render();
 			const vdomA1 = colA.dd.render();
 			vdomA1.props.children[1].props.onChange({ data: 'hltb_main', defaultDir: 'desc' });
 			colA.dd.render();
@@ -1268,7 +1261,6 @@ describe('native Steam injectors', () => {
 			);
 
 			const colB = makeCollectionDropdown('type-games', 5);
-			colB.dd.render();
 			const vdomB1 = colB.dd.render();
 			vdomB1.props.children[1].props.onChange({ data: 5 });
 			colB.dd.render();
@@ -1284,7 +1276,6 @@ describe('native Steam injectors', () => {
 			const colBReturn = makeCollectionDropdown('type-games', 1, (nextSort) => {
 				restoredSortBy = nextSort;
 			});
-			colBReturn.dd.render();
 			const vdomBReturn = colBReturn.dd.render();
 			assert.equal(vdomBReturn.props.children[1].props.selectedOption, 5);
 			await new Promise((r) => setTimeout(r, 15));
@@ -1292,7 +1283,6 @@ describe('native Steam injectors', () => {
 
 			// Unconfigured Collection C does NOT inherit global lastUsedMetric ('hltb_main') or Collection A's metric.
 			const colC = makeCollectionDropdown('uc-unconfigured', 1);
-			colC.dd.render();
 			colC.dd.render();
 			assert.equal(colC.sections[0].subSectionName, 'A');
 			assert.equal(colC.gridFiber.pendingProps.eSortBy, 1);
@@ -1325,15 +1315,24 @@ describe('native Steam injectors', () => {
 			};
 			oldParent.alternate = wipParent;
 			navDd._reactInternals = { return: oldParent };
-			navDd.render();
 			const navVdom = navDd.render();
-			// During pre-commit navigation render, target resolves to uc-second (not favorite's sh_median).
+			// During pre-commit navigation render (first render!), target resolves to uc-second (not favorite's sh_median).
 			assert.equal(navVdom.props.children[1].props.selectedOption, 1);
 
 			// After React commits, _reactInternals points to wipParent (uc-second); clicking onChange saves to uc-second and preserves favorite.
 			navDd._reactInternals = { return: wipParent };
 			navVdom.props.children[1].props.onChange({ data: 4 });
 			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.nativeSortBy, 4);
+			assert.equal(settingsMod.getSettings().collectionSortStates['favorite']?.metric, 'sh_median');
+
+			// Clicking stale onToggle after navigating from favorite to uc-second must flip uc-second's own state, NOT copy favorite's sh_median.
+			const favDd = makeCollectionDropdown('favorite', 1);
+			const favVdom = favDd.dd.render();
+			favDd.dd._reactInternals = { return: wipParent };
+			favVdom.props.children[2].props.onToggle();
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.metric, '');
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.nativeSortBy, 4);
+			assert.equal(settingsMod.getSettings().collectionSortStates['uc-second']?.sortDirection, 'asc');
 			assert.equal(settingsMod.getSettings().collectionSortStates['favorite']?.metric, 'sh_median');
 
 			// Even if the fiber tree commits a third collection before the user clicks the stale closure, onChange writes to the live collection.
@@ -1938,10 +1937,9 @@ describe('Collection View & Filter Editor injectors', () => {
 			// Outside Collection View render (e.g. Library Home Showcases), collectionsAppFilter returns the native unfiltered AppFilter.
 			assert.equal(env.uiStore.collectionsAppFilter.searchText, '');
 
-			// Inside Collection View ("Games"), collectionsAppFilter redirects to sidebar search without infinite recursion.
+			// Inside Collection View ("Games"), collectionsAppFilter redirects on the very first render without double-render priming.
 			const view = new MockCollectionView();
 			view.props = { collectionId: 'type-games' };
-			view.render();
 			const gamesVdom = view.render();
 			const gridApps = gamesVdom.props.children.props.children[2].props.children.props.appOverviews;
 			assert.deepEqual(gridApps.map((a) => a.appid), [620]);
@@ -1954,18 +1952,16 @@ describe('Collection View & Filter Editor injectors', () => {
 
 			const dynViewPaused = new MockCollectionView();
 			dynViewPaused.props = { collectionId: 'uc-dyn' };
-			dynViewPaused.render();
 			const dynPausedVdom = dynViewPaused.render();
 			const dynPausedApps = dynPausedVdom.props.children.props.children[2].props.children.props.appOverviews;
 			// uc-dyn matches [440] under its own rule; while editing uc-dyn, sidebar search "Portal" must not filter it out.
 			assert.deepEqual(dynPausedApps.map((a) => a.appid), [440]);
 			env.uiStore.isCollectionEditorOpen = false;
 
-			// Dynamic collection subheader receives native-styled SortiumCollapsedFilterChips.
+			// Dynamic collection subheader receives native-styled SortiumCollapsedFilterChips on first render.
 			const dynView = new MockCollectionView();
 			dynView.props = { collectionId: 'uc-dyn' };
 			env.uiStore.ResetSearch();
-			dynView.render();
 			const dynVdom = dynView.render();
 			const tagChildren = dynVdom.props.children.props.children[1].props.children[0].props.children[0].props.children;
 			assert.equal(tagChildren.length, 2);
@@ -1973,11 +1969,10 @@ describe('Collection View & Filter Editor injectors', () => {
 			assert.equal(tagChildren[1].props.excludeChips[0].label, 'Done');
 			assert.equal(tagChildren[1].props.metricChips[0].label, 'HLTB Main Story < 10h');
 
-			// Existing dynamic collection editor receives Sortium's right-hand column inside div.Filters.
+			// Existing dynamic collection editor receives Sortium's right-hand column on first render.
 			const editor = new MockFilterEditor();
 			editor.props = { appFilter: env.collections.collDyn.m_filter, bHideSaveButton: true };
 			editor._reactInternals = { return: { memoizedProps: { collection: env.collections.collDyn } } };
-			editor.render();
 			const editorVdom = editor.render();
 			const filtersChildren = editorVdom.props.children[1].props.children;
 			assert.equal(filtersChildren.length, 1);
@@ -1988,9 +1983,13 @@ describe('Collection View & Filter Editor injectors', () => {
 			// GamepadUI filter modal (appFilter === uiStore.collectionsAppFilter) is untouched.
 			const gamepadEditor = new MockFilterEditor();
 			gamepadEditor.props = { appFilter: env.uiStore.collectionsAppFilter };
-			gamepadEditor.render();
 			const gamepadVdom = gamepadEditor.render();
 			assert.equal(gamepadVdom.props.children[1].props.children.length, 0);
+
+			// cleanupInjectors() preserves mounted MobX reactive render instead of re-initializing on next render.
+			injectorsMod.cleanupInjectors();
+			assert.equal(Object.prototype.hasOwnProperty.call(view, 'render'), true, 'mounted observer keeps its single reactive render on cleanup');
+			assert.equal('_sortiumMobxRender' in view, false);
 		} finally {
 			filterEngineMod.filterEngine.stop();
 			injectorsMod.cleanupInjectors();
