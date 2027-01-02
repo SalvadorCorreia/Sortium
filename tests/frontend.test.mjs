@@ -921,6 +921,19 @@ describe('queue service', () => {
 			await new Promise((r) => setTimeout(r, 120));
 			assert.equal(nonNetworkAttempts, 3, 'non_network status 0 errors should use normal 3-strike handling');
 			assert.equal(queueMod.queueService.getEntryState('hltb', 962), 'ERROR_CACHE');
+
+			// Direct HLTB 429 marked isolated_rate_limit must NOT mark the hltb stream RATE_LIMITED for Augmented Steam games.
+			customFetchHandler = (payload) => {
+				if (payload.app_id === '963') {
+					return { success: true, result: { data: null, error: true, status: 429, retry_after: 300, isolated_rate_limit: true } };
+				}
+				return { success: true, result: { data: { story: 555 }, error: false, status: 200 } };
+			};
+			await queueMod.queueService.enqueue([964, 963], 'hltb');
+			await new Promise((r) => setTimeout(r, 120));
+			assert.equal(queueMod.queueService.getStreamState('hltb'), 'HEALTHY', 'isolated_rate_limit must not pause primary stream');
+			assert.equal(queueMod.queueService.getCachedData('hltb', 964)?.story, 555);
+			assert.equal(queueMod.queueService.getEntryState('hltb', 963), 'ERROR_CACHE');
 		} finally {
 			customFetchHandler = null;
 		}

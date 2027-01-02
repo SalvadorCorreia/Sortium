@@ -660,7 +660,7 @@ class QueueService {
 				} else {
 					const status = Number(res?.result?.status) || 0;
 
-					if (status === 429 || status === 503) {
+					if ((status === 429 || status === 503) && !res?.result?.isolated_rate_limit) {
 						networkRetries = 0;
 						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						this.isRateLimited[streamId] = true;
@@ -791,7 +791,10 @@ class QueueService {
 					return;
 				} else {
 					const status = Number(res?.result?.status) || 0;
-					if (status === 429 || status === 503 || (status === 0 && !res?.result?.non_network)) {
+					if (
+						((status === 429 || status === 503) && !res?.result?.isolated_rate_limit) ||
+						(status === 0 && !res?.result?.non_network)
+					) {
 						this.requeueFront(streamId, appId, entry, isBackground, isSoft);
 						const serverRetry = Number(res?.result?.retry_after);
 						sleepTime = (serverRetry && serverRetry > 0) ? serverRetry : Math.min(sleepTime * 2, 1800);

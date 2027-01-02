@@ -62,7 +62,8 @@ local function find_search_pair(paths)
 end
 
 local function fail_discovery(details, status, retry_after, non_network)
-	if status ~= 429 and status ~= 503 then
+	-- Only cool down discovery on non-network failures (bot challenges, HTTP errors, changed HTML) so brief offline blips recover immediately.
+	if non_network == true or (status and status ~= 0 and status ~= 429 and status ~= 503) then
 		discovery_cooldown_until = os.time() + DISCOVERY_COOLDOWN_SECONDS
 	end
 	return nil, { status = status or 0, retry_after = retry_after, non_network = non_network, details = details }
@@ -124,7 +125,7 @@ local function discover_search_url()
 		end
 	end
 
-	return fail_discovery("HLTB search endpoint discovery failed", 0)
+	return fail_discovery("HLTB search endpoint discovery failed", 0, nil, true)
 end
 
 local function invalidate_discovery()
@@ -171,7 +172,7 @@ local function fetch_auth(force_refresh)
 
 	local ok, body = pcall(json.decode, res.body)
 	if not ok or type(body) ~= "table" or not body.token then
-		return nil, { status = 0, details = "HLTB auth response missing token" }
+		return nil, { status = 0, non_network = true, details = "HLTB auth response missing token" }
 	end
 
 	cached_auth = {
@@ -265,7 +266,7 @@ local function search_once(query, force_auth)
 
 	local parsed_ok, body = pcall(json.decode, res.body)
 	if not parsed_ok or type(body) ~= "table" or type(body.data) ~= "table" then
-		return nil, { status = 0, details = "HLTB search returned invalid JSON" }
+		return nil, { status = 0, non_network = true, details = "HLTB search returned invalid JSON" }
 	end
 
 	return body.data, nil
@@ -282,11 +283,12 @@ local function search_with_recovery(query)
 		items, err = search_once(query, true)
 	end
 
-	-- Never blind-retry on rate limits; let QueueService honor Retry-After.
+	-- Never blind-retry on rate limits; keep direct HLTB cooldown isolated so Augmented Steam lookups stay healthy.
 	if err and (err.status == 429 or err.status == 503) then
 		local wait_secs = err.retry_after or DEFAULT_RATE_LIMIT_SECONDS
 		cooldown_until = os.time() + wait_secs
 		err.retry_after = wait_secs
+		err.isolated_rate_limit = true
 	end
 
 	return items, err
@@ -300,6 +302,7 @@ local function fail_result(err)
 		status = err.status or 0,
 		retry_after = err.retry_after,
 		non_network = err.non_network,
+		isolated_rate_limit = err.isolated_rate_limit,
 		details = err.details,
 	}
 end
@@ -353,6 +356,7 @@ function M.fetch_by_name(display_name)
 			error = true,
 			status = 429,
 			retry_after = cooldown_until - now,
+			isolated_rate_limit = true,
 			details = "HLTB direct fallback cooling down",
 		}
 	end

@@ -431,20 +431,20 @@ local ok, err = pcall(function()
 		assert(rate_limited.success and rate_limited.result.error and rate_limited.result.status == 429)
 		assert(#calls == 1 and calls[1]:find("augmentedsteam"), "429 from Augmented Steam must not trigger HLTB fallback")
 
-		-- 4. Direct HLTB 429 does not blind-retry and enforces cooldown.
+		-- 4. Direct HLTB 429 does not blind-retry, enforces isolated cooldown, and never pauses Augmented Steam.
 		calls = {}
 		http_responder = function(url)
 			table.insert(calls, url)
 			return { status = 429, body = "", headers = { ["Retry-After"] = "120" } }
 		end
 		local direct_429 = hltb_direct.fetch_by_name("Dispatch")
-		assert(direct_429.error and direct_429.status == 429 and direct_429.retry_after == 120)
+		assert(direct_429.error and direct_429.status == 429 and direct_429.retry_after == 120 and direct_429.isolated_rate_limit == true)
 		assert(#calls == 1, "direct HLTB 429 must not blind-retry")
 
 		local during_cooldown = hltb_direct.fetch_by_name("Dispatch")
-		assert(during_cooldown.error and during_cooldown.status == 429 and #calls == 1, "cooldown must block extra requests")
+		assert(during_cooldown.error and during_cooldown.status == 429 and during_cooldown.isolated_rate_limit == true and #calls == 1, "cooldown must block extra requests")
 
-		-- 5. Fastly Client Challenge triggers isolated discovery cooldown (status=0, no repeated homepage hits, Augmented Steam unaffected).
+		-- 5. Fastly Client Challenge triggers isolated discovery cooldown (status=0, non_network=true, no repeated homepage hits, Augmented Steam unaffected).
 		hltb_direct.reset_state()
 		quota.reset_state({ clear_disk = true })
 		calls = {}
@@ -456,16 +456,16 @@ local ok, err = pcall(function()
 			return { status = 200, body = "<html><head><title>Client Challenge</title></head></html>", headers = {} }
 		end
 		local challenged = hltb_direct.fetch_by_name("Dispatch")
-		assert(challenged.error and challenged.status == 0 and challenged.details:find("challenge"))
+		assert(challenged.error and challenged.status == 0 and challenged.non_network == true and challenged.details:find("challenge"))
 		assert(#calls == 1)
 
 		local second_attempt = hltb_direct.fetch_by_name("Alan Wake")
-		assert(second_attempt.error and second_attempt.status == 0 and #calls == 1, "discovery cooldown must skip repeated homepage fetches")
+		assert(second_attempt.error and second_attempt.status == 0 and second_attempt.non_network == true and #calls == 1, "discovery cooldown must skip repeated homepage fetches")
 
 		local steam_ok = json.decode(FetchStreamData(json.encode({ stream_id = "hltb", app_id = "400", is_non_steam = false })))
 		assert(steam_ok.success and not steam_ok.result.error and steam_ok.result.data.story == 180)
 
-		-- 6. Homepage network failure also triggers discovery cooldown instead of retrying every game.
+		-- 6. Homepage network outage (status=0, non_network=nil) must NOT trip 30-min discovery cooldown so recovery works immediately once online.
 		hltb_direct.reset_state()
 		calls = {}
 		http_responder = function(url)
@@ -473,9 +473,21 @@ local ok, err = pcall(function()
 			error("simulated dns failure")
 		end
 		local net_fail = hltb_direct.fetch_by_name("Dispatch")
-		assert(net_fail.error and net_fail.status == 0 and #calls == 1)
-		local net_cooled = hltb_direct.fetch_by_name("Portal")
-		assert(net_cooled.error and net_cooled.status == 0 and #calls == 1)
+		assert(net_fail.error and net_fail.status == 0 and net_fail.non_network == nil and #calls == 1)
+		local net_retry = hltb_direct.fetch_by_name("Portal")
+		assert(net_retry.error and net_retry.status == 0 and net_retry.non_network == nil and #calls == 2, "offline transport errors must not trip 30m discovery cooldown")
+
+		-- 7. Changed HLTB HTML (missing endpoint pair) marks non_network=true and trips discovery cooldown so queue does not loop offline forever.
+		hltb_direct.reset_state()
+		calls = {}
+		http_responder = function(url)
+			table.insert(calls, url)
+			return { status = 200, body = "<html><body>no scripts</body></html>", headers = {} }
+		end
+		local html_changed = hltb_direct.fetch_by_name("Dispatch")
+		assert(html_changed.error and html_changed.status == 0 and html_changed.non_network == true and #calls == 1)
+		local html_cooled = hltb_direct.fetch_by_name("Portal")
+		assert(html_cooled.error and html_cooled.status == 0 and html_cooled.non_network == true and #calls == 1)
 
 		hltb_direct.reset_state()
 		quota.reset_state({ clear_disk = true })
